@@ -1,0 +1,2870 @@
+#+title: GNU Emacs 設定
+#+property: header-args:emacs-lisp :tangle init.el :results silent
+#+startup: overview
+#+options: toc:2
+
+* はじめに
+:PROPERTIES:
+:CUSTOM_ID: introduction
+:END:
+
+このファイルはEmacs設定の唯一の編集元である。Emacs Lispのブロックをtangleすると、
+起動前の最小限の設定は =early-init.el= に、それ以外は =init.el= に出力される。
+
+- =M-x org-babel-tangle= で起動ファイルを生成する。
+- このファイルをEmacsで保存した場合は自動的に再生成する。
+- パッケージ管理にはstraight.elとuse-packageを使用する。
+
+=init.el= をlexical bindingのファイルにするため、クッキーを1行目に置く。
+=init.el= へのtangle対象では最もこのファイルに近い位置のブロックなので、
+出力の先頭行になる。
+
+使い方: 操作は不要。
+
+#+begin_src emacs-lisp
+;;; init.el -*- lexical-binding: t; -*-
+#+end_src
+
+* 初期化前の設定
+:PROPERTIES:
+:CUSTOM_ID: early-initialization
+:END:
+
+通常のinitファイルより先に評価される設定をまとめる。パッケージの自動初期化や描画を
+抑制し、起動中の不要な処理を減らす。
+
+** 起動時のパフォーマンス
+:PROPERTIES:
+:CUSTOM_ID: early-startup-performance
+:END:
+
+初期化中はGCの閾値を最大化し、フレームサイズの暗黙的な再計算を止める。通常利用向けの
+GC設定はinitファイルで初期化が終わった後に設定し直す。
+
+使い方: 操作は不要。起動時の負荷を抑えるための設定で、通常利用時は自動的に戻る。
+
+#+begin_src emacs-lisp :tangle early-init.el
+;;; early-init.el --- Generated from init.org -*- lexical-binding: t; -*-
+
+(setq package-enable-at-startup nil
+      load-prefer-newer t
+      frame-inhibit-implied-resize t
+      gc-cons-threshold most-positive-fixnum
+      gc-cons-percentage 0.6)
+#+end_src
+
+** lsp-modeのplist表現
+:PROPERTIES:
+:CUSTOM_ID: lsp-use-plists
+:END:
+
+lsp-mode は、環境変数 =LSP_USE_PLISTS= が立っているとサーバーとのデータを
+hash table ではなく plist で扱い、速くなる。emacs-lsp-booster もこれを前提にする。
+lsp-mode のコンパイル時にも読まれる値なので、パッケージが読み込まれる前の
+early-init で設定する。切り替えた後は、lsp-mode と関連パッケージを
+=M-x straight-rebuild-package= で再コンパイルする必要がある。
+
+使い方: 操作は不要。
+
+#+begin_src emacs-lisp :tangle early-init.el
+(setenv "LSP_USE_PLISTS" "true")
+#+end_src
+
+** フレームの初期表示
+:PROPERTIES:
+:CUSTOM_ID: initial-frame
+:END:
+
+メニュー、ツールバー、スクロールバーを隠す。フレームは =fullscreen= を指定せず、
+Emacs標準のデフォルトサイズで開く（フルスクリーン・最大化はしない）。
+
+WSLg環境では、フレームサイズが文字グリッドの倍数からずれると端数ピクセル分が
+白帯として描画されることがある。=frame-resize-pixelwise= / =window-resize-pixelwise=
+を有効にし、フレームを画面のピクセルサイズに厳密に合わせられるようにすることで
+これを防ぐ。マルチディスプレイでの真のフルスクリーン（=fullboth=）はWMによっては
+全ディスプレイにまたがって描画され他画面の操作を阻害するため使用しない。
+真のフルスクリーンが必要な場合はEmacs標準の =F11= で切り替えられる。
+
+使い方: =F11= でフルスクリーンを切り替える。WSLgの白帯対策も自動で適用される。
+
+#+begin_src emacs-lisp :tangle early-init.el
+;; WSLg はフレームサイズが文字グリッドの倍数からずれると、端数ピクセル分が
+;; 白帯として描画されることがある。pixelwise なリサイズを許可することで、
+;; フレームを画面（ワークエリア）のピクセルサイズに厳密に合わせられるようにする。
+(setq frame-resize-pixelwise t
+      window-resize-pixelwise t)
+
+(menu-bar-mode -1)
+(tool-bar-mode -1)
+(scroll-bar-mode -1)
+
+(add-to-list 'default-frame-alist '(vertical-scroll-bars . nil))
+(add-to-list 'default-frame-alist '(menu-bar-lines . 0))
+(add-to-list 'default-frame-alist '(tool-bar-lines . 0))
+#+end_src
+
+** スタートアップ画面
+:PROPERTIES:
+:CUSTOM_ID: startup-screen
+:END:
+
+Emacs標準のスタートアップ画面を表示せず、後段でdashboardを初期画面にする。
+
+使い方: 起動時は通常のスタートアップ画面の代わりにDashboardが表示される。
+
+#+begin_src emacs-lisp :tangle early-init.el
+(setq inhibit-startup-screen t
+      inhibit-startup-echo-area-message user-login-name)
+#+end_src
+
+** lexical-bindingクッキー警告の抑制
+:PROPERTIES:
+:CUSTOM_ID: lexbind-cookie-warning
+:END:
+
+Emacs 31は =lexical-binding= クッキーの無いファイルを読み込むたびに警告する。
+site-start.d直下やstraight buildのサードパーティ製ファイルは上流修正待ちで
+直接直せないため、最初に読まれるearly-initでこの警告だけ抑止する。
+デーモン起動ではsite-startの警告がearly-initより前に即時出力されるため、
+=*Warnings*= バッファから該当エントリを取り除く。 Emacs 31では
+警告機構が新しい =warnings.el= に移り、早期起動の警告はキュー入り前に
+=warning-inhibit-types= で照合される。 自分の =init.el= は抑止に頼らず
+クッキーを追加して正式に対応する。
+
+使い方: 操作は不要。次回起動からこれらの警告が消える。
+
+#+begin_src emacs-lisp :tangle early-init.el
+;; 読み込み時に出る lexical-binding クッキー欠落警告だけを抑制する。
+;; 早期起動の警告は warning-inhibit-types、初期化後の警告は
+;; warning-suppress-types が照合される。 旧Emacsには warnings.el も
+;; これらの変数も無いので無視される。
+;; 通常起動では site-start.d/*.el の警告も after-init まで遅延されるので
+;; ここで抑制できる。
+(require 'warnings nil t)
+(when (boundp 'warning-inhibit-types)
+  (add-to-list 'warning-inhibit-types '(files missing-lexbind-cookie))
+  (add-to-list 'warning-suppress-types '(files missing-lexbind-cookie)))
+
+;; デーモン起動では遅延されず、early-init より前の site-start 読み込み中に
+;; *Warnings* へ即時出力される。 ここでその警告エントリだけを消し、
+;; 空になったバッファは削除する。
+;; warnings.el はデーモン起動中の警告を、最初のフレーム作成時に表示するよう
+;; after-make-frame-functions へ無名関数で予約している。 バッファだけ消すと
+;; その予約が削除済みバッファを表示しようとして make-frame がエラーになり、
+;; emacsclient -c が別ディスプレイ（:0）で再接続して窓が2つ開く。 そのため
+;; バッファを消すときは予約も外す。 この時点のフックにある無名関数は
+;; warnings.el の予約だけである。
+(when (daemonp)
+  (when-let* ((buf (get-buffer "*Warnings*")))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t))
+        (goto-char (point-min))
+        (while (re-search-forward
+                "^.*Warning (files): Missing .lexical-binding. cookie in " nil t)
+          (let ((beg (line-beginning-position)))
+            (if (re-search-forward "^for more information\\.\n?" nil t)
+                (delete-region beg (point))
+              (delete-region beg (point-max)))
+            (goto-char beg)))))
+    (when (string-match-p "\\`[ \t\n]*\\'" (with-current-buffer buf (buffer-string)))
+      (kill-buffer buf)
+      (dolist (fn after-make-frame-functions)
+        (unless (symbolp fn)
+          (remove-hook 'after-make-frame-functions fn))))))
+#+end_src
+
+** WSLの日本語入力
+:PROPERTIES:
+:CUSTOM_ID: wsl-input-method
+:END:
+
+WSLではGUIツールキットが使う入力フレームワークの環境変数を揃え、デーモンが未起動の
+場合だけバックグラウンドで起動する。=fcitx5= があれば Fcitx5 を、なければ IBus を使う。
+Fcitx5 は Kanaemi と karukan の両方を載せられるので優先する（karukan は Fcitx5 専用）。
+
+WSLg の compositor は Wayland の入力メソッドプロトコルを持たないため、アプリは
+GTK/Qt の IM モジュール（=fcitx5-gtk= / =fcitx5-qt= ）経由でデーモンに接続する。
+環境変数は GTK がディスプレイを開く前に必要なので early-init で設定する。
+Fcitx5 は Wayland アドオンと clipboard アドオンを無効にして起動する（理由はコード中のコメント）。
+=fcitx5-configtool= は Fcitx5 が未起動だと既定の引数で起動して即終了するので、
+先に Fcitx5 を起動しておく。
+
+使い方: WSLでのみ自動適用される。どちらのフレームワークも無い環境では何も実行しない。
+Fcitx5 の入力メソッドは =fcitx5-configtool= で追加する。
+
+#+begin_src emacs-lisp :tangle early-init.el
+(when (getenv "WSL_DISTRO_NAME")
+  (let* ((fcitx (executable-find "fcitx5"))
+         (im (if fcitx "fcitx" "ibus"))
+         (daemon (if fcitx "fcitx5" "ibus-daemon"))
+         ;; WSLg の Weston は input_method の bind を拒否し、Fcitx5 は
+         ;; Wayland 接続ごと落ちて終了する。Wayland アドオンを外して X11 と
+         ;; D-Bus（GTK/Qt の IM モジュールの接続先）だけで動かす。
+         ;; clipboard アドオンも外す。既定の C-; を embark-dwim から奪ううえ、
+         ;; クリップボードは Emacs が clip.exe / Get-Clipboard で直接扱うので不要。
+         (args (if fcitx '("-d" "--disable=wayland,waylandim,clipboard") '("-drx"))))
+    (setenv "GTK_IM_MODULE" im)
+    (setenv "QT_IM_MODULE" im)
+    (setenv "XMODIFIERS" (concat "@im=" im))
+    (when (and (executable-find daemon)
+               (not (eq 0 (call-process "pgrep" nil nil nil "-x" daemon))))
+      (apply #'call-process daemon nil 0 nil args))))
+
+;;; early-init.el ends here
+#+end_src
+
+** Mozc入力
+
+MozcをEmacsの入力メソッドとして登録する。起動時は英数入力を維持し、必要なときだけ
+Emacs標準の入力メソッド切り替えでMozcを有効にする。
+
+mozc は =mozc_emacs_helper= を必要とするが、これは Linux(WSL/Fedora) 向けの
+=dnf install mozc= でのみ用意される。macOS には Homebrew の mozc が無いため、
+=mozc_emacs_helper= が実行可能な環境でのみ有効化し、macOS では日本語入力に
+AquaSKK を使う（このブロックは無害にスキップされる）。
+
+使い方: =C-\\= で英数入力とMozcを切り替える。起動直後は英数入力で、Mozcへ切り替えた後は
+Mozcの状態を利用する。Mozcの動作には =mozc_emacs_helper= が必要になる。
+
+#+begin_src emacs-lisp
+;; mozc_emacs_helper が存在する環境（Linux/WSL）のみ有効化。macOS では存在しない
+;; ためスキップされ、起動エラー（Cannot load mozc）を回避する。
+(when (executable-find "mozc_emacs_helper")
+  (use-package mozc
+    :ensure nil
+    :demand t
+    :custom (default-input-method "japanese-mozc")))
+#+end_src
+
+** Fcitx5使用時のカーソル点滅
+
+GUI Emacs（PGTK）が Fcitx5 の GTK IM モジュール経由で入力するとき、カーソル点滅を
+止める。点滅のたびに Emacs がカーソル位置を IM に通知し、Fcitx5 の候補ウィンドウが
+表示と非表示を繰り返してちらつくため（WSLg で確認。フォーカスの移動は起きていなかった）。
+
+使い方: =GTK_IM_MODULE= が =fcitx= のときだけ自動適用される。IBus や mozc.el だけを
+使う環境では点滅は既定のまま。
+
+#+begin_src emacs-lisp
+(when (equal (getenv "GTK_IM_MODULE") "fcitx")
+  (blink-cursor-mode -1))
+#+end_src
+
+* 基盤
+:PROPERTIES:
+:CUSTOM_ID: foundations
+:END:
+
+パッケージ管理、OS判定、ファイル配置、Emacs全体の既定値を定義する。
+
+** パッケージ管理
+:PROPERTIES:
+:CUSTOM_ID: package-management
+:END:
+
+straight.elを初回だけ公式インストーラーから導入し、use-packageから宣言したパッケージを
+straight.elで取得する。
+
+使い方: パッケージを追加するときは、このファイルの =use-package= ブロックへ宣言を書く。
+初回起動時にstraight.elが取得・ビルドする。
+
+#+begin_src emacs-lisp
+;;; init.el --- Generated from init.org -*- lexical-binding: t; -*-
+
+(defvar bootstrap-version)
+(let ((bootstrap-file
+       (expand-file-name "straight/repos/straight.el/bootstrap.el" user-emacs-directory))
+      (bootstrap-version 7))
+  (unless (file-exists-p bootstrap-file)
+    (with-current-buffer
+        (url-retrieve-synchronously
+         "https://raw.githubusercontent.com/radian-software/straight.el/develop/install.el"
+         'silent 'inhibit-cookies)
+      (goto-char (point-max))
+      (eval-print-last-sexp)))
+  (load bootstrap-file nil 'nomessage))
+
+(straight-use-package 'use-package)
+(setq straight-use-package-by-default t
+      use-package-always-defer t
+      use-package-expand-minimally t)
+#+end_src
+
+** Customizeの分離
+:PROPERTIES:
+:CUSTOM_ID: custom-file
+:END:
+
+Customizeが書き出す値を生成済みのinitファイルから分離し、存在する場合だけ読み込む。
+
+使い方: =M-x customize= の変更は =custom.el= に保存され、=init.org= とは分離される。
+
+#+begin_src emacs-lisp
+(setq custom-file (expand-file-name "custom.el" user-emacs-directory))
+(when (file-readable-p custom-file)
+  (load custom-file nil 'nomessage))
+#+end_src
+
+** 自作Lispの配置
+:PROPERTIES:
+:CUSTOM_ID: custom-lisp
+:END:
+
+設定ディレクトリの =lisp/= に、このファイルから切り出した自作ロジックを置く。
+OS判定、外部コマンド解決、コミットメッセージ生成、Ediffの配置を、
+=my/= 接頭辞のまま機能ごとに1ファイルへまとめている。
+将来パッケージ化する候補を見極めるため、いったん設定本体から分離した。
+
+- =lisp/my-os.el=: OS判定、コマンド解決、クリップボード連携
+- =lisp/my-git-commit.el=: pi によるコミットメッセージ（jjの説明）生成
+- =lisp/my-ediff.el=: Ediffのウィンドウ配置
+
+=lisp/*.el= は =init.org= からtangleされない、素のEmacs Lispファイルである。
+こちらは直接編集する。
+
+使い方: =lisp/= 配下のファイルを編集した後は、Emacsを再起動するか =M-x load-file= で読み込み直す。
+
+#+begin_src emacs-lisp
+(add-to-list 'load-path (expand-file-name "lisp" user-emacs-directory))
+#+end_src
+
+** 実行環境の判定
+:PROPERTIES:
+:CUSTOM_ID: platform-detection
+:END:
+
+OS固有設定を読みやすくするため、macOS、Windows、GNU/Linux、WSLの判定結果を定数にする。
+定義は =lisp/my-os.el= にある。
+
+使い方: OS判定は内部で自動利用される。手動で値を変更する必要はない。
+
+#+begin_src emacs-lisp
+(require 'my-os)
+#+end_src
+
+** OS別コマンド解決
+:PROPERTIES:
+:CUSTOM_ID: os-command-resolution
+:END:
+
+環境ごとに実行ファイルの在処が異なるコマンドを、=executable-find= による解決を優先しつつ、
+既知の絶対パス候補をOS別にフォールバックして解決する。GUI Emacs ではシェルの =PATH= が
+継承されないことがあるため、PATH に無いコマンドも絶対パス候補から拾えるようにする。
+定義は =lisp/my-os.el= の =my/resolve-command=、=my/mise-bin=、=my/bun-bin= にある。
+
+使い方: =my/resolve-command= にコマンド名とOS別のパス候補を渡すと、実在する実行ファイルの
+絶対パス（見つからなければ =executable-find= の結果か nil）を返す。各パッケージの設定から
+この関数を経由することで、WSL(Fedora) と macOS のどちらでも同一の設定が動く。
+
+** 実行ファイルの検索パス
+:PROPERTIES:
+:CUSTOM_ID: executable-path
+:END:
+
+各言語のパッケージマネージャーが配置する代表的なディレクトリを、存在する場合だけ
+=exec-path= と環境変数 =PATH= の両方へ追加する。
+
+使い方: =~/.local/bin=、=~/.cargo/bin= などへ導入した実行ファイルは、Emacs再起動後に利用できる。
+
+#+begin_src emacs-lisp
+(dolist (directory (append
+                    '("~/.local/bin" "~/.cargo/bin" "~/go/bin" "~/.ghcup/bin"
+                      "~/.opam/default/bin" "~/.bun/bin")
+                    ;; Homebrew(macOS) の bin。Apple Silicon は /opt/homebrew、
+                    ;; Intel は /usr/local。どちらか実在する方だけ通す。
+                    (when my/is-mac
+                      '("/opt/homebrew/bin" "/usr/local/bin"))))
+  (my/add-exec-path (expand-file-name directory)))
+#+end_src
+
+** 生成ファイルの配置
+:PROPERTIES:
+:CUSTOM_ID: generated-file-layout
+:END:
+
+no-litteringを使い、自動保存などの生成物を設定ディレクトリ直下に散らさない。
+
+使い方: 自動保存・履歴などの生成物はvarディレクトリへ自動的に分離される。
+バックアップ（=foo.txt~= や =foo.txt.~1~=）は =var/backup/= に集約され、
+編集対象のディレクトリには作られない。
+
+#+begin_src emacs-lisp
+(use-package no-littering
+  :demand t
+  :config
+  (setq auto-save-file-name-transforms
+        `((".*" ,(no-littering-expand-var-file-name "auto-save/") t))
+        backup-directory-alist
+        `(("." . ,(no-littering-expand-var-file-name "backup/")))))
+#+end_src
+
+** 基本動作
+:PROPERTIES:
+:CUSTOM_ID: basic-behavior
+:END:
+
+初期化後のGC、バックアップ、インデント、表示に関する全体設定を行う。行番号は通常の
+バッファで表示し、Orgやターミナルなど文章・端末中心のモードでは無効にする。
+
+使い方: 通常の編集では自動反映される。=C-x C-s= で保存し、外部変更は自動で取り込まれる。
+バックアップは複数世代保持され、タブは空白4文字、入力幅は100文字に設定される。
+
+#+begin_src emacs-lisp
+(setq gc-cons-threshold (* 64 1024 1024)
+      gc-cons-percentage 0.1
+      read-process-output-max (* 1024 1024)
+      create-lockfiles nil
+      make-backup-files t
+      backup-by-copying t
+      delete-old-versions t
+      kept-new-versions 6
+      kept-old-versions 2
+      version-control t
+      sentence-end-double-space nil
+      use-short-answers t
+      ring-bell-function #'ignore)
+
+(setq-default indent-tabs-mode nil
+              tab-width 4
+              fill-column 100
+              truncate-lines nil)
+
+(global-auto-revert-mode 1)
+;; dired バッファも自動更新の対象にする。既定(nil)だと
+;; ファイル紐付けバッファだけが見張られ、一覧は g 押下まで古いまま。
+;; Emacs 31 ではこの名前のコマンドは存在せず、変数は setq で直接たたく。
+;; dired 系は auto-revert-interval（既定5秒）周期で追従する。
+(setq global-auto-revert-non-file-buffers t)
+(delete-selection-mode 1)
+(electric-pair-mode 1)
+(save-place-mode 1)
+(savehist-mode 1)
+(recentf-mode 1)
+;; 折り返し行も 1 行と数える相対行番号。C-n（line-move-visual）の移動量と一致する。
+(setq display-line-numbers-type 'visual)
+(global-display-line-numbers-mode 1)
+(column-number-mode 1)
+
+(dolist (hook '(org-mode-hook term-mode-hook shell-mode-hook eshell-mode-hook
+                dashboard-mode-hook))
+  (add-hook hook (lambda () (display-line-numbers-mode -1))))
+#+end_src
+
+** 操作支援とリーダーキー
+:PROPERTIES:
+:CUSTOM_ID: leader-keys
+:END:
+
+which-keyで利用可能なキーを表示する。主要コマンドは =C-c SPC= から始まるリーダーキーへ
+集約し、ファイル、プロジェクト、検索、Orgへ一貫してアクセスできるようにする。
+リーダーキーはgeneralのoverrideキーマップに置き、=C-c SPC= に別の機能を割り当てている
+メジャーモード（toml-modeなどconf-mode系）でも使えるようにする。
+
+使い方: =C-c SPC= を押してからwhich-keyの候補を確認する。例えば =C-c SPC f f= でファイルを開き、
+=C-c SPC p p= でプロジェクトを切り替える。
+
+#+begin_src emacs-lisp
+(use-package which-key
+  :straight nil
+  :demand t
+  :config (which-key-mode 1))
+
+(use-package helpful
+  :bind (("C-h f" . helpful-callable)
+         ("C-h v" . helpful-variable)
+         ("C-h k" . helpful-key)
+         ("C-h x" . helpful-command)
+         ("C-h ." . helpful-at-point)))
+
+(use-package general
+  :demand t
+  :config
+  ;; メジャーモードのキーマップより優先させるため override に置く。conf-mode
+  ;; （toml-mode などの親）は C-c SPC に conf-space-keywords を割り当てている。
+  (general-create-definer my/leader
+    :keymaps 'override
+    :prefix "C-c SPC")
+  (my/leader
+    "f f" '(find-file :which-key "find file")
+    "f r" '(consult-recent-file :which-key "recent file")
+    "b b" '(consult-buffer :which-key "switch buffer")
+    "p p" '(project-switch-project :which-key "switch project")
+    "p f" '(project-find-file :which-key "project file")
+     "s r" '(consult-ripgrep :which-key "ripgrep")
+     "s e" '(flycheck-projectile-list-errors :which-key "project errors")
+     "s m" '(symon-mode :which-key "system monitor")
+     "e n" '(next-error :which-key "next error")
+     "e p" '(previous-error :which-key "prev error")
+     "e l" '(flycheck-list-errors :which-key "error list")
+     "e f" '(my/lsp-diag-list :which-key "diagnostics (consult)")
+     "l d" '(xref-find-definitions :which-key "definitions")
+     "l r" '(xref-find-references :which-key "references")
+     "l i" '(lsp-find-implementation :which-key "implementations")
+     "l s" '(consult-lsp-symbols :which-key "workspace symbol")
+     "l m" '(consult-imenu :which-key "imenu")
+     "l a" '(lsp-execute-code-action :which-key "code action")
+     "l n" '(lsp-rename :which-key "rename symbol")
+     "l h" '(lsp-inlay-hints-mode :which-key "inlay hints")
+    "g g" '(magit-status :which-key "magit")
+    "g d" '(difftastic-magit-diff :which-key "difftastic diff")
+    "g t" '(git-timemachine :which-key "git time machine")
+    "g m" '(git-messenger :which-key "git blame")
+    "g l" '(git-link :which-key "git link")
+    "t g" '(ghostel-project :which-key "terminal (project root)")
+    "t G" '(ghostel :which-key "terminal (current dir)")
+    "t t" '(consult-todo :which-key "todo (buffer)")
+    "t a" '(consult-todo-all :which-key "todo (all buffers)")
+    "t p" '(consult-todo-project :which-key "todo (project)")
+    "t o" '(hl-todo-occur :which-key "todo occur")
+    "t n" '(hl-todo-next :which-key "next todo")
+    "t b" '(hl-todo-previous :which-key "prev todo")
+    "k k" '(kubernetes-overview :which-key "kubernetes")
+    "o a" '(org-agenda :which-key "agenda")
+    "o c" '(org-capture :which-key "capture")
+    "o r" '(org-roam-node-find :which-key "roam node")
+    "o s" '(my/org-roam-rg :which-key "search notes")
+    "r t" '(consult-tramp :which-key "remote files")
+    "r r" '(elfeed :which-key "RSS")))
+#+end_src
+
+Leaderキー以外にも、モーダル的な入力補助として key-chord（同時押しでのモード切替）、
+dmacro（反復操作の自動検出・再生）、god-mode（修飾キーなしでのコマンド入力）を併用する。
+
+使い方: =fj= / =jf= でView mode、=Esc= でGod modeを切り替える（God mode中は =i= でも抜けられる）。
+dmacroは繰り返し操作を次回入力へ再利用する。
+
+#+begin_src emacs-lisp
+(use-package key-chord
+  :demand t
+  :custom (key-chord-two-keys-delay 0.1)
+  :config
+  (key-chord-mode 1)
+  (key-chord-define-global "fj" #'view-mode)
+  (key-chord-define-global "jf" #'view-mode))
+
+(use-package dmacro
+  :demand t
+  :config (global-dmacro-mode 1))
+
+(use-package god-mode
+  :demand t
+  :bind (("<escape>" . god-mode-all)   ; GUI では Esc 1 キーで入る／抜ける
+         :map god-local-mode-map
+         ("i" . god-mode-all)          ; Vim の insert と同じ感覚で抜ける
+         ("." . repeat))
+  :config
+  ;; global-map に置くと、C-c SPC をコマンドに割り当てたメジャーモード
+  ;; （conf-mode 系）で隠れるので、リーダーキーと同じ override に置く。
+  (my/leader "k g" '(god-mode-all :which-key "god mode"))
+  ;; God mode と読み取り専用は箱カーソル、通常入力は縦棒カーソルで区別する。
+  (defun my/god-mode-update-cursor ()
+    "God mode の状態に合わせて `cursor-type' を切り替える。"
+    (setq cursor-type (if (or god-local-mode buffer-read-only) 'box 'bar)))
+  (add-hook 'post-command-hook #'my/god-mode-update-cursor))
+#+end_src
+
+** 編集支援
+:PROPERTIES:
+:CUSTOM_ID: editing-helpers
+:END:
+
+Undo履歴の可視化、括弧の色分け、EditorConfig連携を全体で利用する。
+
+使い方: =C-x u= でUndo履歴を視覚的に選び、プログラムバッファでは括弧の色分けを確認する。
+EditorConfigがあるプロジェクトではファイルを開いた時点で設定が適用される。
+
+#+begin_src emacs-lisp
+(use-package vundo :bind ("C-x u" . vundo))
+(use-package rainbow-delimiters :hook (prog-mode . rainbow-delimiters-mode))
+(use-package editorconfig :config (editorconfig-mode 1))
+#+end_src
+
+mwimで =C-a= をインデントを除いた行の最初の文字へ移動させ、既にそこにいる場合は行頭へ移動させる。
+もう一度押すと両者を交互に行き来する。
+
+使い方: インデントされた行で =C-a= を押すとコードの先頭へ、続けて =C-a= を押すと行頭へ移動する。
+Orgなどモード独自の =C-a= を持つバッファではそちらが優先される。
+
+#+begin_src emacs-lisp
+(use-package mwim
+  :bind ([remap move-beginning-of-line] . mwim-beginning-of-code-or-line))
+#+end_src
+
+** 設定の自動生成
+:PROPERTIES:
+:CUSTOM_ID: automatic-tangling
+:END:
+
+=init.org= 自身を保存したときだけ、バッファローカルな保存後フックで起動ファイルを
+再生成する。他のOrgファイルを保存してもtangleは実行しない。
+
+使い方: =init.org= を保存するだけで =init.el= と =early-init.el= がtangleされる。変更を反映するにはEmacsを再起動する。
+
+#+begin_src emacs-lisp
+(autoload 'org-babel-tangle "ob-tangle" nil t)
+
+(defun my/tangle-config-on-save ()
+  "Tangle this literate configuration after saving it."
+  (when (file-equal-p buffer-file-name
+                      (expand-file-name "init.org" user-emacs-directory))
+    (org-babel-tangle)))
+(add-hook 'org-mode-hook
+          (lambda ()
+            (when (and buffer-file-name
+                       (file-equal-p buffer-file-name
+                                     (expand-file-name "init.org" user-emacs-directory)))
+              (add-hook 'after-save-hook #'my/tangle-config-on-save nil t))))
+#+end_src
+
+* 外観
+:PROPERTIES:
+:CUSTOM_ID: appearance
+:END:
+
+テーマ、アイコン、フォントを揃え、GUIとターミナルのどちらでも情報量を保つ。
+
+** テーマ
+:PROPERTIES:
+:CUSTOM_ID: theme
+:END:
+
+Kanagawa（wave）を起動時に読み込む。Catppuccin や Everforest などほかのテーマも
+=M-x load-theme= の候補として入れておく。
+
+使い方: 起動時に自動適用される。別テーマへ変更する場合は =M-x load-theme= を使う。
+Catppuccin の色の系統（latte / frappe / macchiato / mocha）は =catppuccin-flavor= を変えて
+=M-x catppuccin-reload= で切り替える。
+
+#+begin_src emacs-lisp
+  (straight-use-package
+   '(doom-everforest-theme
+     :type git
+     :host github
+     :repo "Cardoso1994/doom-everforest-theme"))
+  (add-to-list 'custom-theme-load-path
+               (expand-file-name "straight/build/doom-everforest-theme"
+                                 user-emacs-directory))
+
+  ;; doom-themes-base.el の face 表は gnus-group-news-low-empty へ
+  ;; :inherit 'gnus-group-news-low を張るが、gnus 既定側は news-low へ
+  ;; :inherit news-low-empty を張るため相互継承の輪になる（upstream 側の不具合）。
+  ;; 両方が face-spec-map に揃うと、ポップアップ枠（corfu/posframe）作成時の
+  ;; face 初期化で "Face inheritance results in inheritance cycle" が
+  ;; signaling され、補完ウィンドウの生成が失敗し続けて *Messages* へ
+  ;; バックトレースが流れ続ける。def-doom-theme はテーマロード時にこの表を
+  ;; 展開するので、展開前に表側をパッチして :inherit を使わない
+  ;; 「base5 色直書き・normal 太さ」（テーマの意図と同一の見た目）へ置換し、
+  ;; 輪の生成そのものを無くす。下の use-package より前（＝テーマ展開前）に
+  ;; 評価される位置に置くこと。
+  (with-eval-after-load 'doom-themes-base
+    (when-let ((entry (assq 'gnus-group-news-low-empty doom-themes-base-faces)))
+      (setcdr entry '(:foreground base5 :weight 'normal))))
+
+  ;; doom-themes（doom-everforest など）は M-x load-theme の候補として残す。
+  (use-package doom-themes
+    :defer t)
+
+  ;; =M-x load-theme= の候補を増やすための追加テーマ。起動時には有効化せず、
+  ;; autoloads が custom-theme-load-path へ登録するだけに留める。
+  (use-package cyberpunk-theme
+    :defer t)                             ; cyberpunk
+
+  (use-package spacemacs-theme
+    :defer t)                             ; spacemacs-dark / spacemacs-light
+
+  (use-package ef-themes
+    :defer t)                             ; ef-dark / ef-light / ef-night など
+
+  (use-package catppuccin-theme
+    :straight (catppuccin-theme :type git :host github :repo "catppuccin/emacs")
+    :defer t
+    :custom
+    (catppuccin-flavor 'mocha))           ; latte / frappe / macchiato / mocha
+
+  ;; kanagawa は org-hide へ :inherit org-indent を張るが、org-indent.el の既定
+  ;; spec は org-indent へ :inherit org-hide を張る（upstream 側の不具合）。
+  ;; org-indent が読み込み済みで既定 spec のまま kanagawa を有効化すると、
+  ;; org-hide が org-indent より先に再計算されるため、その時点で輪になり
+  ;; enable-theme が "Face inheritance results in inheritance cycle" で止まる。
+  ;; テーマ face 表はマクロ内にあり事前に差し替えられないので、有効化の直前に
+  ;; org-indent の継承を外し、直後に spec から再計算して本来の値へ戻す。
+  (defun my/enable-theme-break-org-indent-cycle (orig &rest args)
+    "ORIG(`enable-theme') の間だけ org-indent の継承を外す。"
+    (if (not (facep 'org-indent))
+        (apply orig args)
+      (set-face-attribute 'org-indent nil :inherit 'unspecified)
+      (unwind-protect
+          (apply orig args)
+        (dolist (frame (frame-list))
+          (face-spec-recalc 'org-indent frame)))))
+  (advice-add 'enable-theme :around #'my/enable-theme-break-org-indent-cycle)
+
+  ;; 起動時のテーマ。
+  (use-package kanagawa-themes
+    :straight (kanagawa-themes :type git :host github :repo "Fabiokleis/kanagawa-emacs")
+    :demand t                             ; kanagawa-wave / kanagawa-dragon / kanagawa-lotus
+    :config
+    (load-theme 'kanagawa-wave t))
+
+  (use-package atom-one-dark-theme
+    :straight (atom-one-dark-theme :type git :host github :repo "jonathanchu/atom-one-dark-theme")
+    :defer t)                             ; atom-one-dark
+
+  ;; 自作テーマ（cyberdream.nvim の Emacs 移植）。別リポジトリから取得する。
+  (use-package cyberdream
+    :straight (cyberdream :type git :host github :repo "wtnqk/cyberdream.el")
+    :defer t)                             ; cyberdream / cyberdream-light
+#+end_src
+
+*** Catppuccin の系統ごとのテーマ
+:PROPERTIES:
+:CUSTOM_ID: catppuccin-flavors
+:END:
+
+Catppuccin のパッケージにあるテーマは =catppuccin= の 1 つだけで、色の系統（latte / frappe /
+macchiato / mocha）は変数 =catppuccin-flavor= で切り替える作りになっている。=consult-theme=
+は =〇〇-theme.el= というファイルを候補に並べるので、系統ごとに「系統を設定して catppuccin
+を読み込む」だけのテーマファイルを =themes/= に生成し、4 つを別々の候補として選べるようにする。
+
+使い方: =M-x consult-theme= で =catppuccin-latte= などを選ぶと、その系統でプレビュー・適用される。
+
+#+begin_src emacs-lisp
+;; themes/ をテーマの読み込み先に加える（下のブロックがここへ tangle される）。
+(add-to-list 'custom-theme-load-path
+             (expand-file-name "themes" user-emacs-directory))
+#+end_src
+
+#+begin_src emacs-lisp :tangle themes/catppuccin-latte-theme.el :mkdirp yes
+;;; catppuccin-latte-theme.el --- Generated from init.org -*- lexical-binding: t; -*-
+;; Catppuccin の latte 系統。系統を設定して catppuccin テーマを読み込み直すだけのテーマ。
+(deftheme catppuccin-latte "Catppuccin (latte)")
+(setq catppuccin-flavor 'latte)
+(load-theme 'catppuccin t)
+(provide-theme 'catppuccin-latte)
+#+end_src
+
+#+begin_src emacs-lisp :tangle themes/catppuccin-frappe-theme.el :mkdirp yes
+;;; catppuccin-frappe-theme.el --- Generated from init.org -*- lexical-binding: t; -*-
+;; Catppuccin の frappe 系統。系統を設定して catppuccin テーマを読み込み直すだけのテーマ。
+(deftheme catppuccin-frappe "Catppuccin (frappe)")
+(setq catppuccin-flavor 'frappe)
+(load-theme 'catppuccin t)
+(provide-theme 'catppuccin-frappe)
+#+end_src
+
+#+begin_src emacs-lisp :tangle themes/catppuccin-macchiato-theme.el :mkdirp yes
+;;; catppuccin-macchiato-theme.el --- Generated from init.org -*- lexical-binding: t; -*-
+;; Catppuccin の macchiato 系統。系統を設定して catppuccin テーマを読み込み直すだけのテーマ。
+(deftheme catppuccin-macchiato "Catppuccin (macchiato)")
+(setq catppuccin-flavor 'macchiato)
+(load-theme 'catppuccin t)
+(provide-theme 'catppuccin-macchiato)
+#+end_src
+
+#+begin_src emacs-lisp :tangle themes/catppuccin-mocha-theme.el :mkdirp yes
+;;; catppuccin-mocha-theme.el --- Generated from init.org -*- lexical-binding: t; -*-
+;; Catppuccin の mocha 系統。系統を設定して catppuccin テーマを読み込み直すだけのテーマ。
+(deftheme catppuccin-mocha "Catppuccin (mocha)")
+(setq catppuccin-flavor 'mocha)
+(load-theme 'catppuccin t)
+(provide-theme 'catppuccin-mocha)
+#+end_src
+
+** アイコンとモードライン
+:PROPERTIES:
+:CUSTOM_ID: icons-and-modeline
+:END:
+
+GUIではNerd Fontsのアイコンを補完候補とモードラインへ表示する。ターミナルではアイコンを
+無効にし、文字だけで表示が成立するようにする。
+
+使い方: GUIではNerd Fontを導入するとアイコンが表示される。ターミナルでは自動的に文字表示へ切り替わる。
+
+#+begin_src emacs-lisp
+(use-package nerd-icons)
+(use-package doom-modeline
+  :demand t
+  :custom
+  (doom-modeline-icon (display-graphic-p))
+  (doom-modeline-height 28)
+  :config (doom-modeline-mode 1))
+
+(use-package nerd-icons-completion
+  :after marginalia
+  :config (nerd-icons-completion-mode 1))
+#+end_src
+
+** フォント
+:PROPERTIES:
+:CUSTOM_ID: fonts
+:END:
+
+英数字には利用可能な等幅フォントを優先順で選び、日本語にはOS標準のフォントを使う。
+フォント設定はGUIフレームでのみ評価する。
+
+- Linux/WSL: 英数 =HackGen Console NF= → =Hack=、日本語 =HackGen Console NF=。
+- macOS: 英数 =Hack Nerd Font= → =Menlo=（標準）、日本語 =Hiragino Sans=（標準）。
+
+使い方: 各OSの優先フォントがあれば自動選択され、なければ標準フォントへフォールバックする。
+フォント導入後はEmacsを再起動する。
+
+#+begin_src emacs-lisp
+(when (display-graphic-p)
+  (let* ((size (if my/is-mac 12 14))
+         (ascii-font (cond
+                      ;; macOS: Hack Nerd Font があれば優先、無ければ Menlo（標準）。
+                      (my/is-mac
+                       (if (find-font (font-spec :name "Hack Nerd Font"))
+                           (format "Hack Nerd Font-%d" size)
+                         (format "Menlo-%d" size)))
+                      ;; Linux/WSL: HackGen Console NF → Hack。
+                      ((find-font (font-spec :name "HackGen Console NF"))
+                       (format "HackGen Console NF-%d" size))
+                      ((find-font (font-spec :name "Hack"))
+                       (format "Hack-%d" size))
+                      ;; いずれも無い環境では既定フォントを維持（エラー回避）。
+                      (t nil)))
+         (jp-font (cond
+                   (my/is-mac "Hiragino Sans")
+                   ((find-font (font-spec :family "HackGen Console NF"))
+                    "HackGen Console NF")
+                   ((find-font (font-spec :family "Hack"))
+                    "Hack")
+                   (t nil))))
+    (when ascii-font
+      (set-frame-font ascii-font nil t))
+    (when jp-font
+      (dolist (charset '(japanese-jisx0208 japanese-jisx0212 katakana-jisx0201))
+        (set-fontset-font t charset
+                          (font-spec :family jp-font)
+                          nil 'append)))))
+#+end_src
+
+** 視覚的フォーカスとインデントガイド
+:PROPERTIES:
+:CUSTOM_ID: visual-focus
+:END:
+
+dimmerで非アクティブ窓を薄くし、必要なときだけhighlight-indent-guidesでインデント段に
+ガイドを入れる。diredのプレビュー窓やサイドバーは非アクティブ時に自然と暗くなるので、操作対象が
+一目で分かる。focus（現在位置以外の暗転）とhighlight-indent-guidesは既定では無効で、
+必要時に手動で入れる。
+
+highlight-indent-guidesは字下げ幅をファイルの中身から判定するので、フォーマッターが
+2桁でも4桁でもそのまま合う。カーソル行のブロックのガイドだけ色を変える。
+空行にはガイドが出ない。
+
+使い方: dimmerは起動時に自動有効。focusは =M-x focus-mode= 、インデントガイドは
+=M-x highlight-indent-guides-mode= でBuffer単位にトグル。dimmerの一時的な解除は
+=M-x dimmer-mode= でできる。
+
+#+begin_src emacs-lisp
+(use-package dimmer
+  :straight (dimmer :type git :host github :repo "gonewest818/dimmer.el")
+  :demand t
+  :custom
+  (dimmer-fraction 0.3)
+  ;; 前景色だけ落とす。背景を塗るモードだとdoom-modelineや
+  ;; 他パッケージのペイン配色と喧嘩する。
+  (dimmer-adjustment-mode :foreground)
+  (dimmer-use-colorspace :cielab)
+  :config
+  (dimmer-mode t))
+
+(use-package focus
+  :straight (focus :type git :host github :repo "larstvei/Focus")
+  :custom
+  ;; カーソル移動のたびに再計算せず、少しまとめて更新させる。
+  ;; 既定では無効。必要時は =M-x focus-mode= で buffer単位のトグル。
+  (focus-update-idle-delay 0.2))
+
+(use-package highlight-indent-guides
+  :straight (highlight-indent-guides :type git :host github
+                                     :repo "DarthFennec/highlight-indent-guides")
+  ;; 常時表示はせず、見たいときに M-x で入れる。
+  :commands highlight-indent-guides-mode
+  :custom
+  ;; 画像で描くので、行の高さが文字より大きくても線が途切れない。
+  (highlight-indent-guides-method 'bitmap)
+  (highlight-indent-guides-bitmap-function
+   #'highlight-indent-guides--bitmap-line)
+  ;; カーソル行のブロックのガイドだけ色を変える。
+  (highlight-indent-guides-responsive 'top)
+  ;; 自動配色はdaemonでは走らず、テーマの指定がそのまま残る。
+  (highlight-indent-guides-auto-enabled nil)
+  :config
+  (defun my/highlight-indent-guides-set-faces (&rest _)
+    "Color the indent guides from the current theme's syntax faces."
+    ;; kanagawaはcharacter-faceの前景を背景色にしていて線が見えないので、
+    ;; 通常の線はコメント色、カーソル行のブロックの線はキーワード色にする。
+    (set-face-foreground 'highlight-indent-guides-character-face
+                         (face-foreground 'font-lock-comment-face nil t))
+    (set-face-foreground 'highlight-indent-guides-top-character-face
+                         (face-foreground 'font-lock-keyword-face nil t)))
+  (my/highlight-indent-guides-set-faces)
+  (add-hook 'enable-theme-functions #'my/highlight-indent-guides-set-faces))
+#+end_src
+
+** macOSの修飾キー
+:PROPERTIES:
+:CUSTOM_ID: mac-modifiers
+:END:
+
+macOSではCommandをMeta、OptionをSuperとして扱い、他のOSと操作体系を近づける。
+
+使い方: macOSでのみ自動適用される。他のOSではキー設定に影響しない。
+
+#+begin_src emacs-lisp
+(when my/is-mac
+  (setq mac-command-modifier 'meta
+        mac-option-modifier 'super))
+#+end_src
+
+* 補完とナビゲーション
+:PROPERTIES:
+:CUSTOM_ID: completion-and-navigation
+:END:
+
+Emacs標準の補完APIを中心に、ミニバッファとバッファ内補完のUIを構成する。補完履歴は
+prescientで保存し、Corfuの候補にはkind-iconで種別アイコンを表示する。
+
+** ミニバッファ補完
+:PROPERTIES:
+:CUSTOM_ID: minibuffer-completion
+:END:
+
+Verticoで候補を縦に表示し、Orderlessで空白区切りの柔軟な絞り込みを行う。Marginaliaは
+候補の種別や補足情報を付加する。
+
+使い方:
+
+- ミニバッファで候補を複数の単語から絞り込むには、単語を空白で区切って入力する。
+- =C-s= で現在バッファ内を検索し、=C-x b= でバッファを切り替える。
+- =M-y= でキルリングの履歴から貼り付ける候補を選ぶ。
+
+#+begin_src emacs-lisp
+(use-package vertico
+  :demand t
+  :custom (vertico-cycle t)
+  :config (vertico-mode 1))
+
+(use-package orderless
+  :demand t
+  :custom
+  (completion-styles '(orderless basic))
+  (completion-category-defaults nil)
+  (completion-category-overrides '((file (styles partial-completion)))))
+
+(use-package marginalia :demand t :config (marginalia-mode 1))
+#+end_src
+
+** 検索とアクション
+:PROPERTIES:
+:CUSTOM_ID: search-and-actions
+:END:
+
+Consultで行、バッファ、履歴を検索し、Embarkで現在の候補に応じた操作を実行する。
+Affeは非同期のファイル検索とgrepが必要な場合に遅延ロードする。
+
+使い方: =C-s= で行検索、=C-x b= でバッファ選択、=M-y= でキルリングを検索する。候補上で
+=C-.= / =C-;= を使うとEmbarkの操作を実行でき、=M-x affe-find= / =M-x affe-grep= で非同期検索を行う。
+grep結果ではwgrepにより結果バッファを編集して元ファイルへ反映できる。
+TODO/FIXME/NOTEなどのコメントはhl-todoでハイライトされ、=C-c SPC t t= （バッファ）、
+=C-c SPC t p= （プロジェクト）でconsult-todoの絞り込み検索ができる。=C-c SPC t n= / =t b= で次/前のTODOへ移動し、
+=t o= でoccur一覧を出す。Magitのステータスにはmagit-todosがプロジェクトのTODOを表示する。
+
+#+begin_src emacs-lisp
+(use-package consult
+  :bind (("C-s" . consult-line)
+         ("C-x b" . consult-buffer)
+         ("M-y" . consult-yank-pop))
+  :config
+  ;; consult-theme のプレビューは minibuffer の post-command-hook で動く。
+  ;; その中でエラーが出ると Emacs がフックごと外し、同じ minibuffer セッションでは
+  ;; 以降プレビューが一切効かなくなる。エラーを *Messages* に原因付きで記録し、
+  ;; フックを外させない。M-x view-echo-area-messages で確認できる。
+  (defun my/consult-theme-guard (orig theme &rest args)
+    "ORIG(`consult-theme') を実行し、エラーはバックトレース付きで記録して握る。"
+    (condition-case nil
+        (handler-bind
+            ((error (lambda (err)
+                      (message "consult-theme(%s) 失敗: %S\n%s" theme err
+                               (with-output-to-string
+                                 (let ((standard-output standard-output))
+                                   (backtrace)))))))
+          (apply orig theme args))
+      (error nil)))
+  (advice-add 'consult-theme :around #'my/consult-theme-guard))
+(use-package embark
+  :bind (("C-." . embark-act)
+         ("C-;" . embark-dwim)
+         ("C-h B" . embark-bindings))
+  :config
+  ;; 候補をウィンドウを選んで開く / 分割して開くアクション（takeokunn流）
+  (defmacro my/embark-ace-action (fn)
+    `(defun ,(intern (concat "my/embark-ace-" (symbol-name fn))) ()
+       (interactive)
+       (with-demoted-errors "%s"
+         (aw-switch-to-window (aw-select nil))
+         (call-interactively (symbol-function ',fn)))))
+
+  (defmacro my/embark-split-action (fn split-type)
+    `(defun ,(intern (concat "my/embark-"
+                             (symbol-name fn)
+                             "-"
+                             (car (last (split-string
+                                         (symbol-name split-type) "-"))))) ()
+       (interactive)
+       (funcall #',split-type)
+       (call-interactively #',fn)))
+
+  ;; ace-window: 候補を任意ウィンドウへ
+  (define-key embark-file-map     (kbd "o") (my/embark-ace-action find-file))
+  (define-key embark-buffer-map   (kbd "o") (my/embark-ace-action switch-to-buffer))
+  (define-key embark-bookmark-map (kbd "o") (my/embark-ace-action bookmark-jump))
+
+  ;; split window (2: 下に分割、3: 右に分割)
+  (define-key embark-file-map     (kbd "2") (my/embark-split-action find-file split-window-below))
+  (define-key embark-buffer-map   (kbd "2") (my/embark-split-action switch-to-buffer split-window-below))
+  (define-key embark-bookmark-map (kbd "2") (my/embark-split-action bookmark-jump split-window-below))
+
+  (define-key embark-file-map     (kbd "3") (my/embark-split-action find-file split-window-right))
+  (define-key embark-buffer-map   (kbd "3") (my/embark-split-action switch-to-buffer split-window-right))
+  (define-key embark-bookmark-map (kbd "3") (my/embark-split-action bookmark-jump split-window-right)))
+(use-package embark-consult :after (embark consult))
+(use-package affe :commands (affe-find affe-grep))
+
+;; wgrep: *grep*バッファを直接編集し、変更を各ファイルへ一括適用できるようにする。
+;; grep-modeの起動時にwgrep-setupでwgrep-modeを有効化する。
+(use-package wgrep
+  :hook (grep-setup-hook . wgrep-setup))
+
+;; TODOコメント: todo-comments.nvim相当。hl-todoでハイライトし、consult-todoで絞り込み検索する。
+(use-package hl-todo
+  :hook ((prog-mode text-mode conf-mode) . hl-todo-mode)
+  :custom
+  (hl-todo-keyword-faces
+   '(("TODO"  . "#FF8800")
+     ("FIXME" . "#FF0000")
+     ("HACK"  . "#AA66CC")
+     ("NOTE"  . "#2E9AFE")
+     ("PERF"  . "#00BFA5")
+     ("WARN"  . "#FFC107")
+     ("XXX"   . "#FF0000"))))
+(use-package consult-todo
+  :after (consult hl-todo)
+  :commands (consult-todo consult-todo-all consult-todo-project consult-todo-dir))
+#+end_src
+
+** バッファ内補完
+:PROPERTIES:
+:CUSTOM_ID: in-buffer-completion
+:END:
+
+Corfuで入力中の候補を表示し、Capeからファイル名とバッファ内単語の補完ソースを追加する。
+
+使い方:
+
+- 文字を入力すると候補が自動表示され、=TAB= で補完を確定する。
+- ファイル名は =cape-file=、バッファ内の単語は =cape-dabbrev= から補完される。
+- Emacs LispのOrg Babelブロックでは =cape-elisp-block= が補完候補を提供する。
+- 補完履歴はPrescientが保存し、次回以降の候補順に反映する。
+- Corfuの候補にはkind-iconで候補種別のアイコンを表示する。
+
+#+begin_src emacs-lisp
+(use-package corfu
+  :demand t
+  :custom
+  (corfu-auto t)
+  (corfu-auto-delay 0.2)
+  (corfu-cycle t)
+  (corfu-on-exact-match nil)
+  (corfu-preselect 'prompt)
+  :config
+  (global-corfu-mode 1))
+(use-package cape
+  :demand t
+  :init
+  (add-to-list 'completion-at-point-functions #'cape-file)
+  (add-to-list 'completion-at-point-functions #'cape-dabbrev)
+  (add-to-list 'completion-at-point-functions #'cape-elisp-block)
+  (add-to-list 'completion-at-point-functions #'cape-history)
+  (add-to-list 'completion-at-point-functions #'cape-keyword))
+
+(use-package prescient
+  :demand t
+  :custom (prescient-aggressive-file-save t)
+  :config (prescient-persist-mode 1))
+
+(use-package kind-icon
+  :after corfu
+  :config
+  (add-to-list 'corfu-margin-formatters #'kind-icon-margin-formatter))
+
+(setq tab-always-indent 'complete)
+#+end_src
+
+* 開発環境
+:PROPERTIES:
+:CUSTOM_ID: development
+:END:
+
+Git、構文解析、診断、フォーマット、Language Server Protocolを使った開発環境を整える。
+
+** プロジェクトとGit
+:PROPERTIES:
+:CUSTOM_ID: projects-and-git
+:END:
+
+Emacs標準のproject.elを基盤に、Magit、Git関連モード、差分表示、履歴移動を追加する。
+
+使い方: =C-c SPC p p= / =C-c SPC p f= でプロジェクトを操作し、=C-c SPC g g= でMagitを開く。
+=C-c SPC g t= はGit履歴、=C-c SPC g m= は行のコミット、=C-c SPC g l= は共有用Gitリンクを表示する。
+Ediffは操作パネルを別フレームに出し、比較を左右に並べる（=|= で上下と切り替え）。コンフリクト解消では左にA・Bを上下に重ね、右にマージ結果Cを置く（=|= で左のA・Bを左右に並べ替え）。=q= で終えると開始前のウィンドウ配置へ戻る。
+コミットメッセージ編集中に =C-c C-g= を押すと、staged diff から pi でメッセージを生成して先頭に挿入する。モデルは =my/commit-message-model= で指定し、nil（既定）なら実行のたびに入力する。=C-u C-c C-g= ならモデルをその場で指定できる。
+pushメニュー（=P=）は表示レベルを5にしてあり、=-o= でpush option（=ci.skip= など）を、=-u= でupstream設定を指定できる。
+jjのリポジトリでもキーバインドはMagitを開く。Majutsu（jj用のMagit風インターフェース）は =M-x majutsu= または =M-x majutsu-log= で開く。
+
+#+begin_src emacs-lisp
+(use-package project :straight nil)
+(use-package magit
+  :commands magit-status
+  :custom
+  (magit-diff-refine-hunk 'all)
+  (magit-diff-paint-whitespace 'untrailing)
+  (magit-display-buffer-function #'magit-display-buffer-fullcolumn-most-v1)
+  :config
+  ;; pushメニューの表示レベルを5にし、-u（--set-upstream）と-o（--push-option）を出す
+  (setf (alist-get t (alist-get 'magit-push transient-levels)) 5))
+(use-package difftastic
+  :demand t
+  :custom (difftastic-executable (or (executable-find "difft") "difft"))
+  :config
+  (require 'difftastic-bindings)
+  (difftastic-bindings-mode 1))
+(use-package git-modes)
+(use-package majutsu
+  :straight (:host github :repo "0WD0/majutsu")
+  :commands (majutsu majutsu-log))
+(use-package magit-gitflow
+  :after magit)
+(use-package magit-todos
+  :after magit
+  :config (magit-todos-mode 1))
+(use-package git-messenger
+  :commands git-messenger)
+(use-package git-link
+  :commands git-link)
+(declare-function diff-hl-magit-post-refresh "diff-hl-magit")
+
+(use-package diff-hl
+  :hook ((prog-mode . diff-hl-mode)
+         (dired-mode . diff-hl-dired-mode))
+  :config
+  (with-eval-after-load 'magit
+    (when (require 'diff-hl-magit nil t)
+      (add-hook 'magit-post-refresh-hook #'diff-hl-magit-post-refresh))))
+(use-package git-timemachine
+  :commands git-timemachine)
+
+;; Ediff: 操作パネルは別フレームに出し、比較は左右に並べる。
+;; merge（コンフリクト解消）では、左に A と B を上下に重ね、右にマージ結果 C を
+;; 縦いっぱいに置く（lisp/my-ediff.el）。
+;; 終了時は Ediff を始める前のウィンドウ配置へ戻す。
+(defvar my/ediff-saved-window-configuration nil
+  "Ediff を始める前のウィンドウ配置。")
+(use-package my-ediff
+  :straight nil
+  :commands my/ediff-setup-windows-merge-right)
+(use-package ediff
+  :straight nil
+  :custom
+  (ediff-window-setup-function #'my/ediff-setup-windows-merge-right)
+  (ediff-split-window-function #'split-window-horizontally)
+  (ediff-merge-split-window-function #'split-window-vertically)
+  :config
+  ;; ediff-quit-hook は既定値に ediff-cleanup-mess を持つため、読み込み後に
+  ;; 足す（:hook で先に足すと既定値が入らない）。後片付けの後に戻すよう末尾に置く。
+  (add-hook 'ediff-before-setup-hook
+            (lambda ()
+              (setq my/ediff-saved-window-configuration
+                    (current-window-configuration))))
+  (add-hook 'ediff-quit-hook
+            (lambda ()
+              (when (window-configuration-p my/ediff-saved-window-configuration)
+                (set-window-configuration my/ediff-saved-window-configuration)
+                (setq my/ediff-saved-window-configuration nil)))
+            90))
+
+;; コミットメッセージ生成: magit の git-commit バッファと majutsu の説明編集バッファで
+;; C-c C-g（C-u でモデルを都度指定）。実装は lisp/my-git-commit.el。
+(use-package my-git-commit
+  :straight nil
+  :commands (my/git-commit-generate-message my/jj-describe-generate-message))
+
+(with-eval-after-load 'git-commit
+  (keymap-set git-commit-mode-map "C-c C-g" #'my/git-commit-generate-message))
+(with-eval-after-load 'majutsu-jjdescription
+  (keymap-set majutsu-jjdescription-mode-map "C-c C-g" #'my/jj-describe-generate-message))
+
+(use-package tramp
+  :straight nil
+  :custom (tramp-default-method "ssh"))
+
+;; docker-trampは廃止。Tramp 2.7以降に tramp-container として統合され、
+;; Emacs 31同梱のTramp 2.8.2なら /usr/share/emacs/31.1/lisp/net/tramp-container.elc
+;; がそのまま使える（docker/podman/kubectl/nerdctl/docker-compose）。
+;; 接続文字列の意味が変わった点に注意:
+;;   旧: /docker:HOST/CONTAINER:   （docker-tramp式）
+;;   新: /docker:CONTAINER@HOST:   （tramp-container式。例 /docker:mybox@localhost:）
+
+(use-package consult-tramp
+  :straight (:host github :repo "Ladicle/consult-tramp")
+  :after consult
+  :commands consult-tramp
+  :custom
+  ;; consult-trampのコンテナ一覧は廃止済みdocker-tramp APIに依存するため無効化。
+  ;; コンテナ内ファイルは /docker:名前@ホスト: を直接M-x find-fileする。
+  (consult-tramp-enable-docker nil))
+
+(defvar my/hidden-tool-config-regexp
+  (rx bos (or ".rumdl.toml" "rumdl.toml"
+              ".yamllint" ".yamllint.yaml" ".yamllint.yml"
+              (seq (? ".") "markdownlint" (* nonl))
+              ".gitleaks.toml" ".taplo.toml" "taplo.toml"
+              (seq ".golangci." (or "yml" "yaml" "toml" "json")))
+      eos)
+  "dired で表示しない、ツール用の設定ファイル名の正規表現。")
+
+(use-package dired
+  :straight nil
+  :custom
+  (dired-dwim-target t)
+  (dired-hide-details-hide-symlink-targets nil)
+  (dired-listing-switches "-alh")
+  (dired-recursive-copies 'always)
+  (dired-use-ls-dired nil)
+  :hook (dired-mode . (lambda () (display-line-numbers-mode -1))))
+
+;; oil.nvim 風の dired 構成（素の dired ＋小さな拡張）。
+;; 以前は dirvish を使っていたが、/ の絞り込み（dirvish-narrow）で一覧が
+;; 横にずれる上流バグを設定側で回避できなかったため、2026-11 に外した。
+;; 編集→一括適用（d / r / w / q）は下の wdired 設定が担う。
+;; - 詳細列（権限・所有者・日付）は既定で隠し、ファイル名中心に表示する
+;;   （( で表示切替）。
+;; - / はファイル名だけを対象に isearch して行を消さずにジャンプする
+;;   （oil の /。C-s で次の一致、RET で確定）。
+;; - - で親ディレクトリへ（oil の -。dired 既定の ^ も使える）。
+;;   dired 既定の - は negative-argument だが、dired ではほぼ使わない。
+;; - 別ディレクトリを開くと元の dired バッファは閉じる（バッファを溜めない）。
+(with-eval-after-load 'dired
+  (setopt dired-kill-when-opening-new-dired-buffer t)
+  (add-hook 'dired-mode-hook #'dired-hide-details-mode)
+  (keymap-set dired-mode-map "/" #'dired-isearch-filenames)
+  (keymap-set dired-mode-map "-" #'dired-up-directory)
+  ;; ディレクトリ作成が +（dired既定）なので、対応するファイル作成。
+  ;; dired-create-empty-file は Emacs 31 でも既定未バインド。
+  (keymap-set dired-mode-map "C-c i" #'dired-create-empty-file)
+  ;; lint などのツール設定ファイルは一覧に出さない（C-x M-o で表示切替）。
+  (require 'dired-x)
+  (setopt dired-omit-verbose nil)
+  (setopt dired-omit-files
+          (concat dired-omit-files "\\|" my/hidden-tool-config-regexp))
+  (add-hook 'dired-mode-hook #'dired-omit-mode))
+
+;; dired-preview: カーソル位置のファイルを別窓に自動プレビューする
+;; （Protesilaos 作、GNU ELPA）。dirvish のプレビューペインの代わり。
+;; 大きいファイルやバイナリは既定の除外設定でプレビューしない。
+;; プレビューは dired-preview-trigger-commands のコマンド（n/p/C-n/↓ などの
+;; 行移動）の後にだけ出る。開いた直後はカーソルが見出し行にあるので出ない。
+;; / の検索ジャンプ（isearch-exit）、- の親ディレクトリ移動、TAB の展開後
+;; にも出るよう、トリガーに追加する。
+(use-package dired-preview
+  :hook (dired-mode . dired-preview-mode)
+  :custom (dired-preview-delay 0.3)
+  :config
+  (dolist (cmd '(isearch-exit dired-up-directory dired-subtree-toggle))
+    (add-to-list 'dired-preview-trigger-commands cmd)))
+
+;; nerd-icons-dired: dired のファイル名の前にアイコンを出す。
+(use-package nerd-icons-dired
+  :hook (dired-mode . nerd-icons-dired-mode))
+
+;; dired-subtree: TAB でサブディレクトリをその場に展開・折り畳みする。
+(use-package dired-subtree
+  :after dired
+  :bind (:map dired-mode-map
+              ("TAB" . dired-subtree-toggle)))
+
+;; wdired: Diredバッファでファイル名やpermissionを直接編集できるようにする。
+;; Emacs標準機能のため取得は不要。diredで「r」を押すと編集モードに入る。
+;; oil.nvim型の「ステージ→一括適用」モデル:
+;;   d = その行に打ち消し線で削除をステージ（この時点ではまだディスクは無傷。
+;;       wdired外で押すと自動でwdiredに入り、以降 r/rename/a/新規作成も
+;;       同じくステージ扱いになる）
+;;   w = 削除・リネーム・新規作成を一括適用（oilの:w相当）
+;;   q = 何も適用せず破棄して閉じる（oilのq相当）
+(use-package wdired
+  :straight nil
+  :custom (wdired-allow-to-change-permissions 'advanced)
+  :init
+  ;; Emacs 31では confirm-kill-processes が廃止され、プロセス生存バッファの
+  ;; killが常時yes/no確認になった（subr.elのprocess-kill-buffer-query-
+  ;; function）。diff-hl等の内部一時バッファ（先頭が空白の名前）は
+  ;; 無確認で殺し、shell等の目に見えるバッファは従来どおり確認する。
+  (defun my/kill-buffer-process-query ()
+    "内部（空白始まり名）バッファの確認を省略するkill確認関数。"
+    (let ((process (get-buffer-process (current-buffer))))
+      (or (not process)
+          (not (memq (process-status process) '(run stop open listen)))
+          (not (process-query-on-exit-flag process))
+          (let ((name (buffer-name (current-buffer))))
+            (or (eq ?\s (aref name 0))
+                (yes-or-no-p
+                 (format "Buffer %s has a running process; kill it? "
+                         name)))))))
+  (when (fboundp 'process-kill-buffer-query-function)
+    (remove-hook 'kill-buffer-query-functions
+                 #'process-kill-buffer-query-function)
+    (add-hook 'kill-buffer-query-functions
+              #'my/kill-buffer-process-query))
+  (defface my/oil-strike '((t :inherit dired-flagged :strike-through t))
+    "`my/oil-flag-delete' がステージした削除行の表示。"
+    :group 'dired-faces)
+  (defvar-local my/oil--deletes nil
+    "`my/oil-flag-delete' が打った打ち消し線overlayのリスト（バッファローカル）。")
+  (defun my/oil--any-flagged-p ()
+    "バッファにdiredの削除フラグ（先頭 ?D）が1つでもあればt。"
+    (save-excursion
+      (goto-char (point-min))
+      (catch 'hit
+        (while (progn (skip-chars-forward " \t\n\r") (not (eobp)))
+          (when (eq ?D (char-after (line-beginning-position)))
+            (throw 'hit t))
+          (forward-line 1))
+        nil)))
+  (defun my/oil-flag-delete ()
+    "カーソル行のエントリをoil.nvim風に削除ステージする。
+画面に打ち消し線が出るだけで、ディスクはまだ何も変わらない。同じ行で
+もう一度押すと取消。wdired以外で押した場合は自動でwdired編集に入るため、
+rename（行のテキスト編集）や a（ファイル作成）も同じ「w で一括適用」に
+載る。適用は `my/wdired-apply'。"
+    (interactive)
+    (unless (or (derived-mode-p 'dired-mode) (eq major-mode 'wdired-mode))
+      (user-error "Dired バッファでのみ使えます"))
+    ;; Emacs 31のwdiredは minor-mode変数を持たない（major-modeを
+    ;; 'wdired-modeに差し替える実装）ため、状態はmajor-modeで見る。
+    (unless (eq major-mode 'wdired-mode)
+      (wdired-change-to-wdired-mode))
+    (let* ((bol (line-beginning-position))
+           (live (seq-filter #'overlay-buffer my/oil--deletes))
+           (hit (seq-find (lambda (o)
+                            (and (<= (overlay-start o) bol)
+                                 (< bol (overlay-end o))))
+                          live)))
+      (if hit
+          (progn
+            (delete-overlay hit)
+            (setq my/oil--deletes (delq hit my/oil--deletes)))
+        (let ((name (dired-get-filename 'no-dir t))
+              (file (dired-get-filename nil t)))
+          (cond
+           ((null file) (user-error "この行にファイル名がありません"))
+           ((member name '("." "..")) (user-error "%s は削除できません" name))
+           (t
+            ;; 絶対パスをステージ時点での名前としてオーバーレイに保持。
+            ;; 適用前に同じ行をリネームしても、削除対象は元の名のまま。
+            (let ((o (make-overlay bol (line-end-position) nil t t)))
+              (overlay-put o 'face 'my/oil-strike)
+              (overlay-put o 'priority 90)
+              (overlay-put o 'my/oil-file file)
+              (push o my/oil--deletes))))))))
+  (defun my/wdired-apply ()
+    "wdired バッファでステージされた変更をまとめて適用する（oilの:w）。
+打ち消し線ステージ分の削除を先に実ファイルへ適用し、続けて
+`wdired-finish-edit' を走らせるので、削除とリネームと新規作成が1回のwで
+同時に効く。wdired外では、diredフラグ（?D）が残っていれば
+`dired-do-flagged-delete'、無ければ本来の
+`dired-copy-filename-as-kill'（ファイル名コピー）にフォールバックする。"
+    (interactive)
+    (cond
+     ((eq major-mode 'wdired-mode)
+      ;; Emacs 31のwdiredは「行そのものの削除」を削除として検出しない
+      ;; （ファイル名テキストの空欄化のみが files-deleted に入り、
+      ;; さらに finish-edit 中の revert で行が復活する）。そのため
+      ;; 削除はここで dired の削除機構を直接適用してしまう。
+      ;; ステージ時の絶対パスをオーバーレイから取るため、適用前に
+      ;; 行をリネームしていても削除対象は元のファイル名のまま。
+      (let ((fails 0))
+        (dolist (ov (sort (seq-filter #'overlay-buffer my/oil--deletes)
+                          (lambda (a b) (> (overlay-start a) (overlay-start b)))))
+          (when-let ((file (overlay-get ov 'my/oil-file)))
+            (condition-case err
+                (dired-delete-file file dired-recursive-deletes
+                                   delete-by-moving-to-trash)
+              ((debug error)
+               (cl-incf fails)
+               (dired-log "Failed to delete %s:\n%s\n"
+                          file (error-message-string err)))))
+          (delete-overlay ov))
+        (setq my/oil--deletes nil)
+        (when (> fails 0)
+          (message "%d 件の削除に失敗（*Dired log* 参照）" fails)))
+      (wdired-finish-edit))
+     ((my/oil--any-flagged-p)
+      (dired-do-flagged-delete))
+     (t
+      (call-interactively #'dired-copy-filename-as-kill))))
+  (defun my/wdired-abort-quit ()
+    "変更を一切適用せず破棄して閉じる（oilのq）。
+ステージ済みの削除・リネーム・新規作成はすべてディスクに触れずに消える。
+窓が1つなら dired バッファを奥へ下げ、そうでなければ窓を閉じる。"
+    (interactive)
+    (unless (eq major-mode 'wdired-mode)
+      (user-error "wdired 編集モードではありません"))
+    (dolist (ov my/oil--deletes)
+      (when (overlay-buffer ov)
+        (delete-overlay ov)))
+    (setq my/oil--deletes nil)
+    (wdired-abort-changes)
+    (cond
+     ((one-window-p t) (bury-buffer))
+     (t (quit-window 'kill))))
+  :bind (:map dired-mode-map
+              ("r" . wdired-change-to-wdired-mode)
+              ("d" . my/oil-flag-delete)
+              ("w" . my/wdired-apply))
+       (:map wdired-mode-map
+              ("d" . my/oil-flag-delete)
+              ("w" . my/wdired-apply)
+              ("q" . my/wdired-abort-quit)
+              ("a" . dired-create-empty-file)))
+
+(use-package diredfl
+  :config (diredfl-global-mode 1))
+
+(use-package symon
+  :demand t
+  :custom (symon-delay 2)
+  :config (symon-mode 1))
+#+end_src
+
+** ウィンドウとレイアウト管理
+:PROPERTIES:
+:CUSTOM_ID: window-layout
+:END:
+
+ウィンドウの分割・移動・サイズ変更と、分割履歴、タブ単位のワークスペースを
+まとめて管理する。ファイル操作は dired に一本化し、ファイルツリーのサイドバーは置かない。
+
+使い方:
+- =C-x o= でace-windowが起動し、各ウィンドウの表示キー（a s d f g h j k l）で即座に移動できる。
+- =C-c C-z= で現在のウィンドウを一時的に最大化し、再度押すと元へ戻る。
+- =C-x d= / =C-x C-j= で dired を開く。oil.nvim 風の操作:
+  =/= でファイル名検索ジャンプ、=-= で親ディレクトリ、=TAB= でサブツリー展開、
+  =(= で詳細列の表示切替。カーソル位置のファイルは別窓に自動プレビューされる。
+  =d= で削除予約・=r= で名前の直接編集・=w= で一括適用・=q= で破棄（wdired 節参照）。
+  lint などのツール設定ファイル（=.rumdl.toml= や =.yamllint.yaml= など）は dired に
+  出さない。=C-x M-o= で表示を切り替えられる。
+- =C-x C-t= でタブ・バーを操作し、タブはプロジェクト名で自動的に命名される。
+- 分割の取り消しは =C-c <left>= / =C-c <right>=（winner-mode）。
+
+#+begin_src emacs-lisp
+;; winner-mode: ウィンドウ分割・サイズ変更の履歴を undo/redo する（Emacs標準）。
+(use-package winner
+  :straight nil
+  :demand t
+  :config
+  (winner-mode 1)
+  (global-set-key (kbd "C-c <left>")  #'winner-undo)
+  (global-set-key (kbd "C-c <right>") #'winner-redo))
+
+;; ace-window: 番号/キーで任意のウィンドウへ高速移動。標準の C-x o（次ウィンドウ）を置き換える。
+(use-package ace-window
+  :bind (("C-x o" . ace-window))
+  :custom
+  (aw-dispatch-always t)
+  (aw-scope 'frame)
+  (aw-keys '(?a ?s ?d ?f ?g ?h ?j ?k ?l))
+  (aw-minibuffer-flag t))
+
+;; zoom-window: 現在のウィンドウを一時的に最大化する。
+(use-package zoom-window
+  :commands zoom-window-zoom
+  :bind (("C-c C-z" . zoom-window-zoom)))
+
+;; tab-bar: プロジェクト単位でタブ（ワークスペース）を管理し、タブをプロジェクト名で自動リネームする。
+(use-package tab-bar
+  :straight nil
+  :demand t
+  :bind-keymap (("C-x C-t" . tab-prefix-map))
+  :custom
+  (tab-bar-close-button-show nil)
+  (tab-bar-close-last-tab-choice nil)
+  (tab-bar-close-tab-select 'left)
+  (tab-bar-new-tab-choice "*scratch*")
+  (tab-bar-new-button-show nil)
+  (tab-bar-tab-name-truncated-max 12)
+  (tab-bar-separator " | ")
+  :config
+  (tab-bar-mode 1)
+  (defun my/tab-bar-rename-tab (&rest _)
+    (interactive)
+    (let ((proj-name (if-let ((proj (project-current)))
+                         (project-name proj)
+                       "-")))
+      (tab-bar-rename-tab proj-name)))
+  (add-hook 'window-selection-change-functions #'my/tab-bar-rename-tab)
+  (define-key tab-prefix-map (kbd "r") #'my/tab-bar-rename-tab))
+#+end_src
+
+** 診断と編集支援
+:PROPERTIES:
+:CUSTOM_ID: development-tools
+:END:
+
+Flycheckで診断し、Yasnippetでスニペットを展開する。Tree-sitter文法は必要時に確認して
+導入し、Apheleiaで対応バッファを自動フォーマットする。
+
+使い方: Flycheckの診断は保存時とモード有効化時に自動表示される（現在位置のエラーは
+ツールチップに遅延表示）。LSP接続バッファ（rust等）の診断も lsp-mode 経由で flycheck に出る。=C-c h= で
+カーソル位置のホバー情報を表示する（nvimのK相当。LSP hover → elispの完全doc → eldoc →
+無しメッセージ の順。表示はフロートではなく通常のウィンドウで、=q= で閉じる。=K= 自体はprintable文字なのでグローバルバインドすると大文字Kの入力を乗っ取る。監査でmagitの =K=
+（=magit-file-untrack=）とも意味衝突するため、空きを確認済みかつprintableでない
+=C-c h= を採用）。リーダー =e n= / =e p= でエラー箇所へ移動、=e l= で診断一覧を
+開く。Tree-sitterの導入確認には必要な文法だけ許可し、
+スニペットは対応箇所で展開する。対応モードの保存時フォーマットはApheleiaが自動実行する。
+
+#+begin_src emacs-lisp
+(use-package flycheck
+  :demand t
+  :custom
+  (flycheck-check-syntax-automatically '(save mode-enabled))
+  (flycheck-display-errors-delay 0.3)
+  :config
+  (global-flycheck-mode 1))
+
+(use-package flycheck-pos-tip
+  :after flycheck
+  :demand t
+  :config
+  (flycheck-pos-tip-mode 1))
+
+;; consult-flycheck: consult repo 同梱の診断一覧（vertico/orderless/marginalia 乗り）。
+;; leader =e f= の非LSPバッファ側フォールバックで使う。
+(use-package consult-flycheck :straight t :defer t)
+
+;; leader =e f= の診断一覧。LSP バッファも flycheck に診断が出るので consult-flycheck で足りる。
+(defun my/lsp-diag-list ()
+  "診断一覧を出す（flycheck の診断を consult で選ぶ）。"
+  (interactive)
+  (consult-flycheck))
+
+;; nvimのK相当: カーソル位置のドキュメントを出す。LSP のバッファでは lsp-ui-doc の
+;; フロート（カーソル位置）を出す（次の操作で消える）。
+;; それ以外は通常のウィンドウ（*Help* / eldoc のバッファ）で、q で閉じる。
+;; 優先順は LSP hover → elispの完全ドキュメント → eldoc → 無しメッセージ。
+;; describe-symbolを全モードで拾うとpythonのlist/map等がelispのdocと
+;; 衝突して誤爆するので、elisp派生モードに限定する。
+(defun my/doc-symbol ()
+  "elisp派生モードでsymbol-at-pointの完全docを出す。無ければnil。"
+  (when (derived-mode-p 'emacs-lisp-mode)
+    ;; thing-at-pointは文字列を返す。describe-symbolはsymbol必須なので
+    ;; fbound/bound実在チェック後にinternする。
+    (when-let* ((name (thing-at-point 'symbol 'no-properties))
+                (sym (intern-soft name))
+                ((or (fboundp sym) (boundp sym))))
+      (condition-case nil
+          (progn (describe-symbol sym) t)
+        ((debug user-error) nil)))))
+
+(defun my/doc-at-point ()
+  "カーソル位置のホバー情報を表示する（nvimのK代替）。"
+  (interactive)
+  (cond
+   ;; glance は次の操作で消える（lsp-ui-doc-show / toggle は、show-with-cursor が
+   ;; nil だとカーソル移動で消えない）。フロートの中には入らない。
+   ((bound-and-true-p lsp-mode) (lsp-ui-doc-glance))
+   ((my/doc-symbol))
+   ((condition-case nil (progn (eldoc-doc-buffer t) t) (user-error nil)))
+   (t (message "カーソル位置のドキュメントはありません"))))
+
+;; 注意: printable文字のKをグローバルバインドすると、Kを明示バインドしていない
+;; モード（python/ts/org/elisp等）で大文字Kのタイピングがホバーになる。
+;; 競合監査の結果、printableでない =C-c h= に決定。
+(global-set-key (kbd "C-c h") #'my/doc-at-point)
+(use-package yasnippet
+  :demand t
+  :custom (yas-snippet-dirs
+           (list (expand-file-name "snippets" user-emacs-directory)))
+  :config (yas-global-mode 1))
+(use-package yasnippet-snippets :after yasnippet)
+(use-package consult-yasnippet
+  :demand t
+  :bind (("C-c y" . consult-yasnippet)
+         ("C-c C-y" . consult-yasnippet)))
+(declare-function global-treesit-auto-mode "treesit-auto")
+
+(use-package treesit-auto
+  :custom (treesit-auto-install 'prompt)
+  :config (global-treesit-auto-mode 1))
+;; Pkl: tree-sitter ベースのメジャーモード。文法は初回だけ
+;; M-x treesit-install-language-grammar RET pkl RET で入れる（git と C コンパイラが必要）。
+(use-package pkl-ts-mode
+  :straight (pkl-ts-mode :type git :host github
+                         :repo "in-the-mood-for-mov/pkl-ts-mode")
+  :mode "\\.pkl\\'")
+;; 保存時の整形は Apheleia に任せる。oxfmt と mermaid-formatter の登録は
+;; 「Markdown と Mermaid の整形」節を参照（TypeScript、Markdown、Mermaid が対象）。
+(use-package apheleia
+  :commands (apheleia-mode apheleia-global-mode apheleia-format-buffer)
+  :hook (after-init . apheleia-global-mode)
+  :config
+  (let* ((oxfmt (my/resolve-command
+                 "oxfmt" (my/mise-bin "oxfmt" "node") (my/bun-bin "oxfmt")))
+         ;; mermaid ブロックの整形は vendoring 済みの node スクリプト
+         ;; （var/formatters/）。mise の絶対パスを優先し、GUI Emacs の PATH
+         ;; 問題の影響を受けないようにする。
+         (node (my/resolve-command "node" (my/mise-bin "node")))
+         (mermaid-md (expand-file-name "var/formatters/md-mermaid.mjs"
+                                       user-emacs-directory))
+         (mermaidfmt (expand-file-name
+                      "var/formatters/node_modules/.bin/mermaidfmt"
+                      user-emacs-directory))
+         (use-mermaid-md (and node (file-exists-p mermaid-md))))
+    ;; Apheleia 既定の prettier より優先させるため、先頭へ追加する。
+    (when oxfmt
+      (setf (alist-get 'oxfmt apheleia-formatters)
+            (list oxfmt "--stdin-filepath" 'filepath))
+      (setf (alist-get 'typescript-mode apheleia-mode-alist) 'oxfmt)
+      (dolist (mode '(markdown-ts-mode))
+        (setf (alist-get mode apheleia-mode-alist)
+              (if use-mermaid-md '(oxfmt mermaid-md) 'oxfmt))))
+    (when use-mermaid-md
+      (setf (alist-get 'mermaid-md apheleia-formatters)
+            (list node mermaid-md)))
+    (when (file-executable-p mermaidfmt)
+      (setf (alist-get 'mermaidfmt apheleia-formatters) (list mermaidfmt))
+      (setf (alist-get 'mermaid-mode apheleia-mode-alist) 'mermaidfmt))))
+#+end_src
+
+YASnippetは全モードで有効にし、Org用の自作テンプレートを
+=~/.emacs.d/snippets/org-mode/= から読み込む。
+
+使い方:
+
+- 各モードでテンプレートのキーを入力し、=TAB= または =M-x yas-expand= で展開する。メジャーモード側が =TAB= を使う場合は =M-x yas-expand= を使う。
+- =C-c y= で、現在のモードで使えるテンプレートを一覧から選ぶ。=C-c C-y= も同じ用途だが、OrgではOrg標準の時間範囲評価が優先される。
+- =M-x yas-insert-snippet= でもYASnippet標準の一覧を開ける。
+- `${1:...}` などの入力欄は =TAB= で次へ、=S-TAB= で前へ移動する。
+- 展開を取り消す場合は =C-g= を押す。
+- Corfuの補完候補と競合する場合は、=M-x yas-insert-snippet= を使うと確実に選択できる。
+
+** Language Server Protocol
+:PROPERTIES:
+:CUSTOM_ID: language-server-protocol
+:END:
+
+LSP クライアントは lsp-mode を使う。補完は capf 経由で Corfu に出し、絞り込みは
+Orderless に任せる。定義/参照の一覧は Consult の xref 関数、ワークスペースのシンボルと
+診断一覧は consult-lsp で出す。診断は他の言語と同じく flycheck に出す。
+以前 lsp-mode をやめた理由だった重さには、emacs-lsp-booster（mise で導入）と
+plist 表現（=LSP_USE_PLISTS=、early-init で設定）で対処する。
+
+lsp-ui は次の 3 つを使う。lsp-ui-doc は【実験】で、フロート（子フレーム）を使う。
+- doc: =C-c h= で、カーソル位置に hover の説明をフロートで出す（次の操作で消える）。
+  大きさは中身に合わせて変わる（上限は幅 100 文字・高さ 40 行）。
+- sideline: カーソル行の右端に、その行の診断と code action を表示する（テキストの
+  重ね表示でフロートではない）。
+- peek: 定義/参照の一覧と該当箇所の抜粋を、バッファ内に重ねて表示する。普段の
+  =M-.= / =M-?= は移動と Consult の一覧のままにし、その場でのぞきたいときは
+  =C-M-.= （定義）/ =C-M-?= （参照）で peek を呼ぶ。peek の中では =n= / =p= で候補を移り、
+  =RET= で移動、=C-g= で閉じる。
+
+使い方: 対応言語のファイルを開くと =lsp-deferred= で自動起動する。lsp-mode のコマンドは
+=C-c l= から（which-key に一覧が出る）。よく使うものは leader =l= グループにもある:
+=l d= 定義 / =l r= 参照 / =l i= 実装 / =l s= ワークスペースシンボル / =l m= imenu /
+=l a= code action / =l n= rename / =l h= inlay hints。hover は =C-c h= で
+カーソル位置にフロートで出す。カーソルを止めると signature と hover の
+要約が最下行に出る。
+
+#+begin_src emacs-lisp
+(use-package f :straight t :defer t)
+(use-package markdown-mode :straight t :defer t)
+
+(use-package lsp-mode
+  :commands (lsp lsp-deferred)
+  :custom
+  (lsp-keymap-prefix "C-c l")
+  ;; 大規模リポジトリで負荷になりやすいファイル監視は切る。
+  (lsp-enable-file-watchers nil)
+  ;; 補完 UI は Corfu に任せる（lsp-mode 既定の company を使わない）。
+  (lsp-completion-provider :none)
+  (lsp-headerline-breadcrumb-enable t)
+  (lsp-diagnostics-provider :flycheck)
+  (lsp-idle-delay 0.2)
+  (lsp-log-io nil)
+  ;; gopls の hover は lsp-mode の既定だとコメントの最初の 1 文だけ。全文を出す。
+  (lsp-go-hover-kind "FullDocumentation")
+  :init
+  (defun my/lsp-mode-setup-completion ()
+    "lsp-mode の補完候補も Orderless で絞り込む。"
+    (setf (alist-get 'styles (alist-get 'lsp-capf completion-category-defaults))
+          '(orderless)))
+  :hook (lsp-completion-mode . my/lsp-mode-setup-completion))
+
+;; emacs-lsp-booster: lsp-mode とサーバーの間に挟み、JSON を Emacs が速く読める
+;; bytecode に変換する外部プログラム（mise の github:blahgeek/emacs-lsp-booster）。
+;; 設定は https://github.com/blahgeek/emacs-lsp-booster#configure-lsp-mode のとおり。
+;; plist 表現（lsp-use-plists）が前提なので、early-init で LSP_USE_PLISTS を立てている。
+(defun lsp-booster--advice-json-parse (old-fn &rest args)
+  "Try to parse bytecode instead of json."
+  (or
+   (when (equal (following-char) ?#)
+     (let ((bytecode (read (current-buffer))))
+       (when (byte-code-function-p bytecode)
+         (funcall bytecode))))
+   (apply old-fn args)))
+
+(advice-add (if (progn (require 'json)
+                       (fboundp 'json-parse-buffer))
+                'json-parse-buffer
+              'json-read)
+            :around
+            #'lsp-booster--advice-json-parse)
+
+(defun lsp-booster--advice-final-command (old-fn cmd &optional test?)
+  "Prepend emacs-lsp-booster command to lsp CMD."
+  (let ((orig-result (funcall old-fn cmd test?)))
+    (if (and (not test?)                             ;; for check lsp-server-present?
+             (not (file-remote-p default-directory)) ;; see lsp-resolve-final-command, it would add extra shell wrapper
+             lsp-use-plists
+             (not (functionp 'json-rpc-connection))  ;; native json-rpc
+             (executable-find "emacs-lsp-booster"))
+        (progn
+          (when-let* ((command-from-exec-path (executable-find (car orig-result))))  ;; resolve command from exec-path (in case not found in $PATH)
+            (setcar orig-result command-from-exec-path))
+          (message "Using emacs-lsp-booster for %s!" orig-result)
+          (cons "emacs-lsp-booster" orig-result))
+      orig-result)))
+
+(advice-add 'lsp-resolve-final-command :around #'lsp-booster--advice-final-command)
+
+(use-package lsp-ui
+  :after lsp-mode
+  :hook (lsp-mode . lsp-ui-mode)
+  ;; peek を M-. / M-? に Ctrl を足したキーに置く（移動 / その場でのぞく、の対）。
+  ;; lsp-ui のバッファだけの割り当てなので、他のモードの C-M-.（xref-find-apropos）は変わらない。
+  ;; LSP のバッファでシンボルを名前で探すのは C-c SPC l s（consult-lsp-symbols）。
+  :bind (:map lsp-ui-mode-map
+         ("C-M-." . lsp-ui-peek-find-definitions)
+         ("C-M-?" . lsp-ui-peek-find-references))
+  :custom
+  ;; 【実験】hover は lsp-ui-doc のフロート（子フレーム）をカーソル位置に出す。
+  ;; カーソル移動だけでは出さず、C-c h（my/doc-at-point）で出す。
+  ;; WSLg の pgtk では子フレームが崩れることがあったので、様子を見て判断する。
+  (lsp-ui-doc-enable t)
+  (lsp-ui-doc-show-with-cursor nil)
+  (lsp-ui-doc-show-with-mouse nil)
+  (lsp-ui-doc-position 'at-point)
+  (lsp-ui-doc-include-signature t)
+  ;; 大きさは中身に合わせて変わる。中に入ってスクロールしなくて済むよう、高さの上限は広めにする。
+  (lsp-ui-doc-max-width 100)
+  (lsp-ui-doc-max-height 40)
+  ;; sideline: カーソル行の診断と code action だけを行の右端に出す。hover は出さない。
+  (lsp-ui-sideline-enable t)
+  (lsp-ui-sideline-show-diagnostics t)
+  (lsp-ui-sideline-show-code-actions t)
+  (lsp-ui-sideline-show-hover nil)
+  (lsp-ui-sideline-delay 0.3)
+  ;; peek: 呼び出したときだけ使う（M-. / M-? は Consult の一覧のまま）。
+  (lsp-ui-peek-enable t)
+  (lsp-ui-peek-always-show t))
+
+;; ワークスペースのシンボル（consult-lsp-symbols）と診断一覧（consult-lsp-diagnostics）。
+(use-package consult-lsp
+  :after (lsp-mode consult)
+  :commands (consult-lsp-symbols consult-lsp-diagnostics consult-lsp-file-symbols))
+
+;; Python は mise で入れた pyright を使う（lsp-mode 本体には pyright の定義が無い）。
+(use-package lsp-pyright
+  :after lsp-mode
+  :demand t)
+
+;; xref 結果（定義/参照/実装/apropos）は Consult 一覧で出す。
+(with-eval-after-load 'xref
+  (setq xref-show-xrefs-function #'consult-xref
+        xref-show-definitions-function #'consult-xref))
+#+end_src
+
+** 静的解析
+:PROPERTIES:
+:CUSTOM_ID: check
+:END:
+
+#+begin_src emacs-lisp
+  (use-package flymake-proc)
+
+  (with-eval-after-load 'flycheck
+    ;; textlint は npm 系ツール。npx の代わりに bun の bunx で起動する
+    ;; （~/.bun/bin は exec-path 節で追加済み）。textlint 自体は
+    ;; `bun add -g textlint' で導入する。
+    (flycheck-define-checker textlint
+      "A linter for prose."
+      :command ("bunx" "textlint" "--format" "unix" source-inplace)
+      :error-patterns
+      ((warning line-start (file-name) ":" line ":" column ": "
+                (id (one-or-more (not (any " "))))
+                (message (one-or-more not-newline)
+                         (zero-or-more "\n" (any " ") (one-or-more not-newline)))
+                line-end))
+      :modes (org-mode))
+    (add-to-list 'flycheck-checkers 'textlint))
+
+  (use-package flycheck-elsa
+    :after flycheck
+    :demand t
+    :config
+    (with-eval-after-load 'elisp-mode
+      (add-hook 'emacs-lisp-mode-hook #'flycheck-elsa-setup)))
+
+  (use-package flycheck-projectile
+    :after (flycheck projectile)
+    :commands flycheck-projectile-list-errors)
+
+  (use-package cfn-mode
+    :commands cfn-mode
+    :config
+    (add-to-list 'magic-mode-alist
+                 '("\\(?:---\\n\\)?AWSTemplateFormatVersion:" . cfn-mode)))
+
+  (use-package flycheck-cfn
+    :after cfn-mode
+    :commands flycheck-cfn-setup
+    :hook (cfn-mode . flycheck-cfn-setup))
+#+end_src
+
+使い方:
+
+- Flycheckは対応するメジャーモードを有効にしたときと、ファイルを保存したときに実行される。
+- Orgファイルでは =bunx textlint --format unix= を使って文章をチェックする。
+- Emacs Lispでは =flycheck-elsa=、CloudFormationでは =flycheck-cfn= を使う。
+- =C-c SPC s e= でProjectileのプロジェクト全体のFlycheckエラーを一覧表示する。
+- textlint、=cfn-lint=、=cfn_nag= は別途プロジェクトまたは環境へインストールする必要がある。
+
+** カーソル
+:PROPERTIES:
+:CUSTOM_ID: cursol
+
+操作を便利にするavy、avy-zap、expand-region、multiple-cursorsを追加する。smartparensで
+括弧や引用符を扱う。定義・参照ジャンプは Emacs 標準の xref をそのまま使う（LSP の
+バッファでは lsp-mode、Emacs Lisp では標準の elisp バックエンドが答える）。
+
+使い方:
+
+- =M-g c= で文字を指定して移動し、=M-g w= で単語、=M-g l= で行へ移動する。
+- =M-z= で指定した文字まで削除し、=M-Z= で現在位置から上方向へ削除する。
+- =C-= で選択範囲を拡張し、=C--= で縮小する。
+- =C->= / =C-<= で同じ語を次または前に追加選択する。
+- =C-c C-<= で同じ語をすべて追加選択し、=C-c C-RET= で複数行を同時編集する。
+- =M-.= で定義へジャンプし、=M-,= でジャンプ元へ戻る。=M-?= で参照を一覧する（Nvim の
+  =gd= / =gr= 相当）。定義が 1 つならそのまま移動し、複数あれば Consult の一覧（プレビュー付き）
+  から選ぶ。=M-?= はカーソル位置の語をそのまま使い、識別子を聞き返さない。
+- smartparensはパッケージ導入のみで、モードと独自キーバインドは有効化していない。
+  必要なバッファで =M-x smartparens-mode= を実行するとデフォルトキーマップを使える。
+- surroundで括弧や引用符の追加・変更・削除を行う（nvim-surround 相当）。=M-'= の後に
+  操作キーと対象の文字（ =(= =[= ={= ='= ="= =`= など）を押す。範囲選択は主に
+  expand-region を使い、狙った括弧を一発で選ぶときだけ surround を使う。
+  - =M-' s (= でリージョンを =()= で囲む（ =ys= 相当）。
+  - =M-' d "= で囲んでいる =""= を削除する（ =ds= 相当）。
+  - =M-' c " '= で =""= を =''= に変更する（ =cs= 相当）。
+  - =M-' i (= で括弧の内側を、 =M-' o (= で括弧ごと選択する（ =vi(= / =va(= 相当）。
+  - =M-' k (= で内側を、 =M-' K (= で括弧ごと kill する（ =di(= / =da(= 相当）。
+  - =M-'= は標準の =abbrev-prefix-mark= を上書きするが、abbrev は使っていない。
+  - God mode では =g '= が =M-'= になる。続く小文字の操作キーは god-mode が =C-= を付けて
+    探し、見つからないので素のキーにフォールバックする。囲む文字は surround が直接読むので
+    そのまま押す。
+    - =g ' s (= で囲む、 =g ' d "= で削除、 =g ' c " '= で変更する。
+    - =g ' i (= / =g ' o (= で内側／括弧ごとを選択し、 =g ' k (= で内側を kill する。
+    - 大文字の =K= は =C-S-K= に変換されてフォールバックしないため、リテラルキー
+      =SPC= を挟んで =g ' SPC K (= と押す。
+
+#+begin_src emacs-lisp
+(use-package avy
+  :bind (("M-g c" . avy-goto-char-timer)
+         ("M-g w" . avy-goto-word-1)
+         ("M-g l" . avy-goto-line)))
+
+(use-package avy-zap
+  :after avy
+  :bind (("M-z" . avy-zap-to-char)
+         ("M-Z" . avy-zap-up-to-char)))
+
+(use-package expand-region
+  :bind (("C-=" . er/expand-region)
+         ("C--" . er/contract-region)))
+
+(use-package multiple-cursors
+  :bind (("C->" . mc/mark-next-like-this)
+         ("C-<" . mc/mark-previous-like-this)
+         ("C-c C-<" . mc/mark-all-like-this)
+         ("C-c C-RET" . mc/edit-lines)))
+
+(use-package smartparens)
+
+;; :bind-keymap は初回のキー入力でパッケージを読み込み、そのキー列を再送する。
+;; God mode では再送されるキー列が g ' になってしまい正しく動かないので、
+;; 起動時に読み込んでキーマップを直接割り当てる（小さなパッケージなので遅延不要）。
+(use-package surround
+  :demand t
+  :config
+  (keymap-global-set "M-'" surround-keymap))
+
+;; 以前は smart-jump を挟んでいたが、smart-jump は LSP 以前のパッケージで、
+;; go-mode では godef（未導入）を「成功」扱いにして xref まで届かなかった。
+;; M-. / M-, / M-? は Emacs 標準の xref コマンドのままにする。
+;; xref-find-references は既定で識別子を聞き返すので、定義ジャンプと同じく
+;; カーソル位置の語をそのまま使うようにする（Nvim の gr と同じ 1 打鍵）。
+(with-eval-after-load 'xref
+  (setq xref-prompt-for-identifier
+        '(not xref-find-definitions
+              xref-find-definitions-other-window
+              xref-find-definitions-other-frame
+              xref-find-references)))
+#+end_src
+
+* プログラミング言語
+:PROPERTIES:
+:CUSTOM_ID: programming-languages
+:END:
+
+ファイル拡張子からメジャーモードを選び、対応する言語ではLSPを遅延起動する。
+
+** Python、Go、Rust
+:PROPERTIES:
+:CUSTOM_ID: python-go-rust
+:END:
+
+主要なバックエンド言語のモードを設定する。Rustは保存時にrustfmtを実行する。
+
+使い方: =.py=、=.go=、=.rs= を開くと対応モードになり、LSPが遅延起動する。Rustは保存時に自動整形される。
+
+#+begin_src emacs-lisp
+(use-package python :straight nil :hook (python-ts-mode . lsp-deferred))
+;; go-mode は C-c C-j / C-c C-d を godef（gopls 以前の道具で、未導入）に割り当てている。
+;; 同じキーで LSP の定義ジャンプと説明表示が動くようにつなぎ替える。
+(use-package go-mode :mode "\\.go\\'" :hook (go-mode . lsp-deferred)
+  :bind (:map go-mode-map
+         ("C-c C-j" . xref-find-definitions)
+         ("C-c C-d" . my/doc-at-point)))
+(use-package rust-mode
+  :mode "\\.rs\\'"
+  :custom (rust-format-on-save t)
+  :hook (rust-mode . lsp-deferred))
+#+end_src
+
+** Web開発
+:PROPERTIES:
+:CUSTOM_ID: web-development
+:END:
+
+TypeScript、JSX、TSX、Svelteを扱う。複数のテンプレート構文を含むファイルはweb-modeへ
+関連付ける。
+
+使い方: =.ts=、=.tsx=、=.jsx=、=.svelte= を開くと対応モードになり、LSPが遅延起動する。
+
+#+begin_src emacs-lisp
+(use-package typescript-mode
+  :mode "\\.ts\\'"
+  :hook (typescript-mode . lsp-deferred))
+(use-package web-mode
+  :mode (("\\.tsx\\'" . web-mode)
+         ("\\.jsx\\'" . web-mode)
+         ("\\.svelte\\'" . web-mode))
+  :hook (web-mode . lsp-deferred))
+(use-package svelte-mode :mode "\\.svelte\\'" :hook (svelte-mode . lsp-deferred))
+#+end_src
+
+** データ形式とスクリプト言語
+:PROPERTIES:
+:CUSTOM_ID: data-and-scripting-languages
+:END:
+
+YAML、TOML、JSON、Luaに対応するモードを拡張子へ関連付ける。
+
+使い方: 対応する拡張子のファイルを開くだけでモードとLSPが自動選択される。
+
+#+begin_src emacs-lisp
+(use-package yaml-mode :mode "\\.ya?ml\\'" :hook (yaml-mode . lsp-deferred))
+(use-package toml-mode :mode "\\.toml\\'" :hook (toml-mode . lsp-deferred))
+(use-package json-mode :mode "\\.json\\'" :hook (json-mode . lsp-deferred))
+(use-package lua-mode :mode "\\.lua\\'" :hook (lua-mode . lsp-deferred))
+#+end_src
+
+** 関数型言語とJVM言語
+:PROPERTIES:
+:CUSTOM_ID: functional-and-jvm-languages
+:END:
+
+Erlang VM系、Haskell、OCaml、F#、Kotlinの各モードでLSPを利用する。
+
+使い方: 対応する拡張子のファイルを開くと各言語モードとLSPが遅延起動する。
+F#（=.fs=、=.fsi=、=.fsx=）のLSPは fsautocomplete を使う。.NET SDK を入れたうえで
+=dotnet tool install -g fsautocomplete= を実行すると、次にF#ファイルを開いたときから有効になる。
+
+#+begin_src emacs-lisp
+(use-package erlang :mode "\\.erl\\'" :hook (erlang-mode . lsp-deferred))
+(use-package elixir-mode :mode "\\.exs?\\'" :hook (elixir-mode . lsp-deferred))
+(use-package gleam-ts-mode :mode "\\.gleam\\'" :hook (gleam-ts-mode . lsp-deferred))
+(use-package haskell-mode :mode "\\.hs\\'" :hook (haskell-mode . lsp-deferred))
+(use-package tuareg :mode "\\.mli?\\'" :hook (tuareg-mode . lsp-deferred))
+(use-package fsharp-mode
+  :mode "\\.fs[ix]?\\'"
+  :hook (fsharp-mode . lsp-deferred)
+  :init
+  ;; Markdown のフェンスは言語名 + "-mode" で解決されるため ```fsharp は
+  ;; そのまま fsharp-mode になる。よく使われる別名 ```fs / ```fsx / ```f# を足す。
+  (with-eval-after-load 'markdown-ts-mode
+    (dolist (lang '(fs fsx f\#))
+      (add-to-list 'markdown-ts-code-block-modes (list lang 'fsharp-mode)))))
+(use-package kotlin-mode :mode "\\.kts?\\'" :hook (kotlin-mode . lsp-deferred))
+#+end_src
+
+** SQLと文書形式
+:PROPERTIES:
+:CUSTOM_ID: sql-and-document-formats
+:END:
+
+SQL、Markdown、Typstを編集する。MarkdownはEmacs 31内蔵の =markdown-ts-mode= を使う
+（設定は後述の「Markdownのソースリビール表示」節）。
+
+使い方: SQLとTypstではLSPを利用できる。
+
+#+begin_src emacs-lisp
+(use-package sql :straight nil :hook (sql-mode . lsp-deferred))
+(use-package typst-ts-mode :mode "\\.typ\\'" :hook (typst-ts-mode . lsp-deferred))
+#+end_src
+
+** Markdownのソースリビール表示
+:PROPERTIES:
+:CUSTOM_ID: markdown-ts-appear
+:END:
+
+markdown-ts-appearはEmacs 31内蔵の =markdown-ts-mode= の表示を拡張し、
+キャレット位置の最小要素だけソースを明らかにする。Emacs 31.1未満には内蔵
+モードが存在しないため、バージョンガードで評価そのものを飛ばす。
+
+使い方: Emacs 31.1以降では=.md=が内蔵 =markdown-ts-mode= で開かれ、自動で
+appearが有効になる。30.2ではガードごと不評価なので =.md= は専用モードを持たない。
+tree-sitter文法は 31.1 の内蔵モード側が source-alist 登録から自動導入する
+（初回のみ導入確認にYes）。Mermaid図プレビューは =mmdc= とChromeで有効化済み
+（SVG描画を実機確認）。数式プレビューは既定無効のまま（TeX未導入のため
+有効化手順はコメント参照）。
+
+次の補正も加える。
+
+- 行番号欄の幅を画像の最大幅から引き、画像が右へはみ出さないようにする。
+- wrapped テーブル内のリンクをクリックで開けるようにし、=C-c C-o= でカーソル行のリンクを開く。
+
+#+begin_src emacs-lisp
+;; Emacs 31.1 未満には内蔵 markdown-ts-mode が無く、require に失敗する。
+(when (version<= "31.1" emacs-version)
+  ;; 内蔵モードへ .md を割り当てる。
+  (use-package markdown-ts-mode
+    :straight nil
+    :mode "\\.md\\'"
+    :hook (markdown-ts-mode . lsp-deferred))
+  (use-package markdown-ts-appear
+    :straight (:host github :repo "Thysrael/markdown-ts-appear")
+    :hook (markdown-ts-mode . markdown-ts-appear-mode)
+    :config
+    ;; Mermaid図プレビュー。mmdc は bun グローバル。
+    ;; Puppeteer はこの環境変数で既存 Chrome を使う（SVG出力は実機確認済み）。
+    ;; パスは OS 別コマンド解決経由で実在時のみ設定する。
+    (when-let ((chrome (my/resolve-command
+                        "google-chrome"
+                        (when my/is-mac
+                          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+                        "/usr/sbin/google-chrome"
+                        "/usr/bin/google-chrome-stable")))
+      (setenv "PUPPETEER_EXECUTABLE_PATH" chrome))
+    (setopt markdown-ts-appear-diagram-renderers
+            (list (cons "mermaid"
+                        (lambda (language code theme callback)
+                          (markdown-ts-appear-diagram-mmdc
+                           language code theme callback
+                           (my/resolve-command
+                            "mmdc" (my/bun-bin "mmdc")))))))
+    ;; 行番号欄の分だけ本文領域は狭いが、パッケージは window-body-width
+    ;; （行番号欄を含む幅）を画像の最大幅にする。global-display-line-numbers-mode
+    ;; 下では画像が行番号幅ぶん右へはみ出すため、最大幅から行番号幅を引く。
+    (defun my/markdown-ts-appear--line-number-width (window)
+      "WINDOW に表示中の行番号欄の幅（ピクセル）を返す。"
+      (if (and display-line-numbers (window-live-p window))
+          (with-selected-window window (line-number-display-width t))
+        0))
+    (defun my/markdown-ts-appear-diagram-windows-fit (windows)
+      "`markdown-ts-appear-diagram--windows' の WINDOWS 幅から行番号幅を引く。"
+      (mapcar (lambda (entry)
+                (if (numberp (nth 1 entry))
+                    (let ((copy (copy-sequence entry)))
+                      (setf (nth 1 copy)
+                            (max 1 (- (nth 1 entry)
+                                      (my/markdown-ts-appear--line-number-width
+                                       (car entry)))))
+                      copy)
+                  entry))
+              windows))
+    (defun my/markdown-ts-appear-image-widths-fit (widths)
+      "`markdown-ts-appear-image--window-widths' の WIDTHS から行番号幅を引く。"
+      (mapcar (lambda (entry)
+                (if (and (car entry) (numberp (cdr entry)))
+                    (cons (car entry)
+                          (max 1 (- (cdr entry)
+                                    (my/markdown-ts-appear--line-number-width
+                                     (car entry)))))
+                  entry))
+              widths))
+    (advice-add 'markdown-ts-appear-diagram--windows :filter-return
+                #'my/markdown-ts-appear-diagram-windows-fit)
+    (advice-add 'markdown-ts-appear-image--window-widths :filter-return
+                #'my/markdown-ts-appear-image-widths-fit)
+    ;; wrapped テーブル内のリンクを開けるようにする。
+    ;; テーブルのセルは描画用の文字列で、リンクの文字には face / mouse-face /
+    ;; help-echo（URL）しか付かず、クリックしても何も起きない。さらに表内では
+    ;; RET が次の行への移動になる。そこで、(1) 描画文字列へクリックで開く
+    ;; keymap を足し、(2) C-c C-o でカーソル行（表の行）のリンクを開く。
+    (defun my/markdown-ts-open-url (url)
+      "URL を markdown-ts-mode のリンクボタンと同じ規則で開く。"
+      (let ((case-fold-search nil))
+        (cond
+         ((string-prefix-p "#" url)
+          (markdown-ts--follow-fragment (substring url 1)))
+         ((string-match-p "\\`mailto:" url)
+          (funcall url-mail-command
+                   (replace-regexp-in-string "\\`mailto:" "" url)))
+         ((string-match-p "\\`[a-z]+:" url) (browse-url url))
+         (t (find-file url)))))
+    (defun my/markdown-ts-appear-table-link-click (event url)
+      "クリックされた EVENT のウィンドウで URL を開く。"
+      (let ((window (posn-window (event-start event))))
+        (with-selected-window (if (window-live-p window) window (selected-window))
+          (my/markdown-ts-open-url url))))
+    (defun my/markdown-ts-appear-table-inline-link (original node text)
+      "`markdown-ts-appear-table--inline' のリンク文字にクリックで開く keymap を付ける。"
+      (let ((result (funcall original node text)))
+        (when (and (equal (treesit-node-type node) "inline_link")
+                   (> (length result) 0))
+          (when-let* ((url (get-text-property 0 'help-echo result)))
+            (let ((map (make-sparse-keymap)))
+              (define-key map [mouse-1]
+                          (lambda (event)
+                            (interactive "e")
+                            (my/markdown-ts-appear-table-link-click event url)))
+              (add-text-properties 0 (length result)
+                                   (list 'keymap map 'follow-link t) result))))
+        result))
+    (advice-add 'markdown-ts-appear-table--inline :around
+                #'my/markdown-ts-appear-table-inline-link)
+    (defun my/markdown-ts-open-link-at-point ()
+      "カーソル位置、なければカーソル行のリンクを開く。複数あれば選ぶ。
+
+表のセルには markdown-inline パーサが無いため、行を正規表現で走査する。"
+      (interactive)
+      (let ((point (point)) links at-point)
+        (save-excursion
+          (goto-char (line-beginning-position))
+          (while (re-search-forward
+                  "\\[\\([^]\n]*\\)\\](\\(?:<\\([^>\n]*\\)>\\|\\([^) \t\n]+\\)\\)[^)\n]*)"
+                  (line-end-position) t)
+            (unless (eq (char-before (match-beginning 0)) ?!)
+              (let ((link (list (match-beginning 0) (match-end 0)
+                                (format "%s → %s" (match-string-no-properties 1)
+                                        (or (match-string-no-properties 2)
+                                            (match-string-no-properties 3)))
+                                (or (match-string-no-properties 2)
+                                    (match-string-no-properties 3)))))
+                (push link links)
+                (when (<= (car link) point (cadr link))
+                  (setq at-point link))))))
+        (setq links (nreverse links))
+        (let ((url (cond
+                    (at-point (nth 3 at-point))
+                    ((null links) (user-error "この行にリンクがありません"))
+                    ((null (cdr links)) (nth 3 (car links)))
+                    (t (let ((choices (mapcar (lambda (l) (cons (nth 2 l) (nth 3 l)))
+                                              links)))
+                         (cdr (assoc (completing-read "開くリンク: " choices nil t)
+                                     choices)))))))
+          (my/markdown-ts-open-url url))))
+    (keymap-set markdown-ts-mode-map "C-c C-o" #'my/markdown-ts-open-link-at-point)
+    ;; 数式プレビューの手順（既定無効。TeX が入っていない状態での有効化不可）:
+    ;; 1. sudo dnf install texlive-latex dvisvgm   (既定エンジン)
+    ;; 2. (use-package latex-to-svg-for-markdown :straight t :defer t)
+    ;;    で MELPA 版 (>= 0.22.2) を導入
+    ;; 3. (setopt markdown-ts-appear-enable-math-preview t)
+    ;;    して markdown-ts-appear-mode を入れ直す
+    ))
+#+end_src
+
+** Markdown と Mermaid の整形
+:PROPERTIES:
+:CUSTOM_ID: markdown-and-mermaid-formatting
+:END:
+
+Markdown（=.md=）はTypeScriptと同じoxcツールチェーンで整形し、=mermaid=
+ブロックだけ mermaid-formatter で別途整形する。oxfmt は Markdown 本体
+（箇条書き・表など）を扱うが、埋め込みコードブロックは native/Prettier
+対応言語のみで mermaid は対象外（0.65 と 0.74 で実測確認）。=.mmd= は
+mermaidfmt を直接使う。
+
+実行は Apheleia が担う。保存後に非同期で整形し、差分だけをバッファへ適用して
+保存し直すので、保存操作はブロックされずカーソル位置も保たれる。Markdown では
+=oxfmt= → =mermaid-md= の順に連鎖させる。コマンドと対象モードの登録は
+「[[#development-tools][診断と編集支援]]」節の Apheleia 設定にある。
+
+使い方: =.md= の保存で oxfmt が本文を正規化し、続けて node スクリプトが
+=mermaid= ブロック内だけを整形する。=.mmd=/=.mermaid= は導入済みの
+mermaid-mode で開かれ、保存時に整形する。手動整形は
+=M-x apheleia-format-buffer=。
+mermaid-formatter は =var/formatters/= に vendoring 済み（mise グローバル
+には入れない。更新は =cd var/formatters && npm install
+mermaid-formatter@latest=）。Prettier 時代の =.prettierrc= がある
+プロジェクトでは =oxfmt --migrate=prettier= で =.oxfmtrc.json= に変換できる。
+
+** Zig
+:PROPERTIES:
+:CUSTOM_ID: zig
+:END:
+
+ZigではLSPを起動するが、保存時の自動フォーマットは無効にして明示的な整形を優先する。
+
+使い方: =.zig= を開くとLSPが起動する。保存時に自動整形したい場合は =M-x zig-format-buffer= を明示的に実行する。
+
+#+begin_src emacs-lisp
+(use-package zig-mode
+  :mode "\\.zig\\'"
+  :custom (zig-format-on-save nil)
+  :hook (zig-mode . lsp-deferred))
+#+end_src
+
+* インフラと設定ファイル
+:PROPERTIES:
+:CUSTOM_ID: infrastructure-and-configuration
+:END:
+
+インフラ運用で扱う設定ファイルをファイル名、拡張子、配置先、内容から適切なモードへ
+関連付ける。
+
+** Ansible
+:PROPERTIES:
+:CUSTOM_ID: ansible
+:END:
+
+YAMLファイルのうち、ファイル名やパスが一般的なAnsible構成に一致する場合だけ
+ansible-modeを有効にする。
+
+使い方: playbook、=/roles/=、=/ansible/= を含むYAMLを開くとAnsible用の編集支援が有効になる。
+
+#+begin_src emacs-lisp
+(defun my/ansible-maybe-enable ()
+  "Enable Ansible support for YAML files in conventional Ansible paths."
+  (when (and buffer-file-name
+             (string-match-p
+              (rx (or "playbook" "/roles/" "/ansible/"))
+              (downcase buffer-file-name)))
+    (ansible-mode 1)))
+
+(use-package ansible
+  :hook (yaml-mode . my/ansible-maybe-enable))
+(use-package ansible-doc :after ansible)
+#+end_src
+
+** Webサーバーとビルド定義
+:PROPERTIES:
+:CUSTOM_ID: server-and-build-files
+:END:
+
+Apache、Bazel、一般的なconfファイル、CSVをそれぞれ専用モードで開く。
+
+使い方: 対応するファイル名・拡張子を開くだけで専用モードになる。CSV/TSVは表として編集できる。
+
+#+begin_src emacs-lisp
+(use-package apache-mode
+  :mode (("/\\.htaccess\\'" . apache-mode)
+         ("/apache2/.*\\.conf\\'" . apache-mode)
+         ("/httpd/conf/.*\\.conf\\'" . apache-mode)))
+(use-package bazel :mode (("/BUILD\\(?:\\.bazel\\)?\\'" . bazel-mode)
+                          ("/WORKSPACE\\'" . bazel-mode)
+                          ("\\.bzl\\'" . bazel-mode)))
+(use-package conf-mode :straight nil :mode ("\\.cnf\\'" . conf-mode))
+(use-package csv-mode :mode (("\\.csv\\'" . csv-mode) ("\\.tsv\\'" . csv-mode)))
+#+end_src
+
+** コンテナとシェル
+:PROPERTIES:
+:CUSTOM_ID: containers-and-shells
+:END:
+
+Compose、Dockerfile、Elm、Fishのファイル名と拡張子を認識する。
+
+使い方: Composeファイル、Dockerfile、=.elm=、=.fish= を開くと専用モードになり、ElmではLSPも起動する。
+
+#+begin_src emacs-lisp
+(use-package docker-compose-mode
+  :mode (("compose\\.ya?ml\\'" . docker-compose-mode)
+         ("docker-compose.*\\.ya?ml\\'" . docker-compose-mode)))
+(use-package dockerfile-mode
+  :mode (("Dockerfile.*\\'" . dockerfile-mode)
+         ("\\.dockerfile\\'" . dockerfile-mode)))
+(use-package elm-mode :mode "\\.elm\\'" :hook (elm-mode . lsp-deferred))
+(use-package fish-mode :mode (("\\.fish\\'" . fish-mode) ("/config\\.fish\\'" . fish-mode)))
+#+end_src
+
+** ターミナル
+:PROPERTIES:
+:CUSTOM_ID: terminal
+:END:
+
+GhostelでGhosttyと同じlibghostty-vtエンジンの端末エミュレータを使う。
+ネイティブモジュールはvar/ghostel/に置き、プリビルド版を自動でダウンロードする。
+fishの統合（ディレクトリ追跡、プロンプト間移動、=ghostel_cmd=によるElisp呼び出し）は自動で有効になる。
+
+使い方: =C-c SPC t g= で、今のバッファが属するプロジェクトのルートで開く（Nvim でプロジェクトの
+ルートから =nvim .= するのに近い）。ターミナルはプロジェクトごとに 1 つで、2 回目からはそれに
+切り替わる。プロジェクトの外や、今のディレクトリで開きたいときは =C-c SPC t G= 。
+=C-x p t= や、=C-x p p= でプロジェクトを選んだ後の =t= でも、そのプロジェクトのルートで開く。
+既定のsemi-char modeでは、=C-c C-e= と =C-c C-t= でEmacs/copy mode、
+=C-c C-l= でline mode、=C-c M-d= でchar modeに切り替わる。モジュールの再取得は =M-x ghostel-download-module=。
+
+#+begin_src emacs-lisp
+(use-package ghostel
+  :commands (ghostel ghostel-project ghostel-compile)
+  :custom
+  (ghostel-module-directory (expand-file-name "var/ghostel/" user-emacs-directory))
+  (ghostel-module-auto-install 'download))
+
+;; プロジェクトのルートでターミナルを開くキー（ghostel-project の docstring にある設定）。
+;; C-x p t で今のプロジェクト、C-x p p のメニューでは t で選んだプロジェクトのルートに開く。
+(with-eval-after-load 'project
+  (keymap-set project-prefix-map "t" #'ghostel-project)
+  (add-to-list 'project-switch-commands '(ghostel-project "Terminal" ?t) t))
+#+end_src
+
+** 入力モード
+:PROPERTIES:
+:CUSTOM_ID: input-modes
+:END:
+
+God mode（修飾キーなしでのコマンド入力）はすでに=Esc=で導入済み。
+prism.elはリストの入れ子やインデントの深さをfaceの濃淡で可視化する。
+
+使い方: =M-x prism-mode= はLisp等の括弧の入れ子、=M-x prism-whitespace-mode= は
+Pythonやシェルのインデントの深さを色分けする。
+
+#+begin_src emacs-lisp
+(use-package prism
+  :commands (prism-mode prism-whitespace-mode))
+#+end_src
+
+** 汎用設定ファイル
+:PROPERTIES:
+:CUSTOM_ID: general-configuration-files
+:END:
+
+HCL、INI、Justfileを専用モードへ関連付ける。
+
+使い方: =.hcl=、=.tfvars=、=.ini=、=Justfile=、=.just= を開くと専用モードになる。
+
+#+begin_src emacs-lisp
+(use-package hcl-mode :mode (("\\.hcl\\'" . hcl-mode) ("\\.tfvars\\'" . hcl-mode)))
+(use-package ini-mode :mode "\\.ini\\'")
+(use-package just-mode :mode (("/[Jj]ustfile\\'" . just-mode) ("\\.just\\'" . just-mode)))
+#+end_src
+
+** Kubernetes
+:PROPERTIES:
+:CUSTOM_ID: kubernetes
+:END:
+
+配置先または =apiVersion:= の内容からKubernetesマニフェストを検出する。Yasnippet、LSP、
+Helmテンプレートの強調表示を組み合わせ、クラスタ操作コマンドは必要時に読み込む。
+
+使い方: Kubernetesマニフェストを開くとk8s-mode、Yasnippet、LSPが有効になる。Helmチャート内ではテンプレート強調表示が有効になり、
+=M-x kubernetes-overview= や =M-x kubernetes-helm-template= で操作する。
+
+#+begin_src emacs-lisp
+(use-package k8s-mode
+  :mode (("/k8s/.*\\.ya?ml\\'" . k8s-mode)
+         ("/kubernetes/.*\\.ya?ml\\'" . k8s-mode)
+         ("/manifests/.*\\.ya?ml\\'" . k8s-mode))
+  :init
+  (add-to-list 'magic-mode-alist
+               '("\\(?:---[[:space:]]*\\)?apiVersion:[[:space:]]" . k8s-mode))
+  :custom (k8s-indent-offset 2)
+  :hook ((k8s-mode . yas-minor-mode)
+         (k8s-mode . lsp-deferred)))
+
+(defun my/helm-template-maybe-enable ()
+  "Enable Go template highlighting inside a Helm chart."
+  (when (and buffer-file-name
+             (locate-dominating-file buffer-file-name "Chart.yaml"))
+    (go-template-helper-mode 1)))
+
+(use-package go-template-helper-mode
+  :hook ((yaml-mode . my/helm-template-maybe-enable)
+         (k8s-mode . my/helm-template-maybe-enable)))
+(use-package kubernetes-helm
+  :commands (kubernetes-helm-template kubernetes-helm-install
+             kubernetes-helm-upgrade kubernetes-helm-status))
+(use-package kubernetes :commands kubernetes-overview)
+#+end_src
+
+** 図、ビルド、スタイルシート
+:PROPERTIES:
+:CUSTOM_ID: diagrams-build-and-styles
+:END:
+
+Mermaid、Makefile、Nginx、Sass/SCSSをファイル名または拡張子から判別する。
+
+使い方: 対応ファイルを開くだけで専用モードになる。Makefileの名前やNginx設定の配置も判定対象になる。
+
+#+begin_src emacs-lisp
+(use-package mermaid-mode :mode (("\\.mmd\\'" . mermaid-mode) ("\\.mermaid\\'" . mermaid-mode)))
+(use-package make-mode :straight nil :mode ("\\.mk\\'" . makefile-mode))
+(use-package nginx-mode
+  :mode (("nginx\\.conf\\'" . nginx-mode)
+         ("/nginx/.*\\.conf\\'" . nginx-mode)))
+(use-package scss-mode :mode (("\\.scss\\'" . scss-mode) ("\\.sass\\'" . scss-mode)))
+#+end_src
+
+** システム設定とInfrastructure as Code
+:PROPERTIES:
+:CUSTOM_ID: system-configuration-and-iac
+:END:
+
+SSH、ログ、systemd、Terraform、tmuxの設定を専用モードで開く。TerraformではLSPも
+遅延起動する。
+
+使い方: 対応する設定ファイルを開くと専用モードになる。TerraformはLSPを遅延起動する。
+
+#+begin_src emacs-lisp
+(use-package ssh-config-mode
+  :mode (("/\\.ssh/config\\(?:\\.d/.*\\.conf\\)?\\'" . ssh-config-mode)
+         ("/sshd?_config\\(?:\\.d/.*\\.conf\\)?\\'" . ssh-config-mode)
+         ("/known_hosts\\'" . ssh-known-hosts-mode)
+         ("/authorized_keys2?\\'" . ssh-authorized-keys-mode)))
+(use-package syslog-mode :mode "\\.log\\'")
+(use-package systemd
+  :mode (("\\.\\(?:service\\|timer\\|socket\\|mount\\|target\\|path\\|slice\\|scope\\|nspawn\\)\\'"
+          . systemd-mode)))
+(use-package terraform-mode :mode "\\.tf\\'" :hook (terraform-mode . lsp-deferred))
+(use-package tmux-mode :mode (("\\.tmux\\.conf\\'" . tmux-mode) ("/tmux\\.conf\\'" . tmux-mode)))
+#+end_src
+
+* Org、ノート、アジェンダ
+:PROPERTIES:
+:CUSTOM_ID: org-notes-and-agenda
+:END:
+
+Orgをタスク、メモ、アジェンダの共通形式として使い、Org-roamで相互リンクされたノートを
+管理する。
+
+** Orgの基本設定
+:PROPERTIES:
+:CUSTOM_ID: org-basic-settings
+:END:
+
+=~/00.orgs= をOrgデータの基準ディレクトリとする。完了時刻を記録し、インデント表示、
+装飾記号の非表示、Returnでのリンク追従を有効にする。Captureは "t"/"n" で =inbox.org= へ追記する。
+
+使い方: =C-c SPC o a= でアジェンダを開く。=C-c SPC o c= の =t= はTodo、=n= はノートを追記する。
+
+*** Org用YASnippetテンプレート
+
+ノートはOrg captureとは別に、YASnippetからも段階的に作成できる。
+
+**** fleeting / literature / task
+
+キー =fleeting= はアイデアの背景・実施内容・結果・今後を、=literature= は文献情報・引用・考察を、
+=task= はURLと要件確認・対応・報告のTODOを展開する。
+
+#+begin_src snippet :tangle (expand-file-name "snippets/org-mode/fleeting" user-emacs-directory) :mkdirp yes
+# -*- mode: snippet -*-
+# name: fleeting
+# key: fleeting
+# --
+,* 背景・動機
+
+$1
+
+,* 試したこと・やったこと
+
+$2
+
+,* 得られた結果・所感
+
+$3
+
+,* 今後の展開・検討事項
+
+$0
+#+end_src
+
+#+begin_src snippet :tangle (expand-file-name "snippets/org-mode/literature" user-emacs-directory) :mkdirp yes
+# -*- mode: snippet -*-
+# name: literature
+# key: literature
+# --
+,* 文献情報
+
+- 出典: $1
+- 著者: $2
+- 参照日: `(format-time-string "%Y-%m-%d")`
+
+,* 読む目的・背景
+
+$3
+
+,* 重要ポイントと引用
+
+$4
+
+,* 自分の考察・気づき
+
+$5
+
+,* 今後の活用案
+
+$0
+#+end_src
+
+#+begin_src snippet :tangle (expand-file-name "snippets/org-mode/task-response" user-emacs-directory) :mkdirp yes
+# -*- mode: snippet -*-
+# name: task
+# key: task
+# --
+- URL: $1
+
+,*** TODO 要件を確認する
+,*** TODO 対応する
+,*** TODO 報告する
+$0
+#+end_src
+
+**** Orgブロック
+
+キー =table=、=figure=、=image=、=link=、=exampleblock=、=export=、=nix-shell= は対応するOrg構造を展開する。
+
+#+begin_src emacs-lisp
+(use-package org
+  :straight nil
+  :mode ("\\.org\\'" . org-mode)
+  :custom
+  (org-directory (expand-file-name "~/00.orgs"))
+  (org-agenda-files (list org-directory))
+  (org-default-notes-file (expand-file-name "inbox.org" org-directory))
+  (org-log-done 'time)
+  (org-startup-indented t)
+  (org-hide-emphasis-markers t)
+  (org-return-follows-link t)
+  (org-clock-into-drawer t)
+  (org-clock-out-when-done t)
+  (org-clock-persist 'history)
+  :config
+  (org-clock-persistence-insinuate)
+  (setq org-capture-templates
+        '(("t" "Todo" entry (file+headline org-default-notes-file "Inbox")
+           "* TODO %?\n  %U\n  %a")
+          ("n" "Note" entry (file+headline org-default-notes-file "Notes")
+           "* %?\n  %U\n  %a"))))
+#+end_src
+
+** Orgのエクスポート
+:PROPERTIES:
+:CUSTOM_ID: org-export
+:END:
+
+GitHub Flavored Markdownへの出力にはox-gfmを使う。表はHTMLではなくMarkdownの表として出力する。
+
+使い方: Orgバッファで =C-c C-e g g= または =M-x org-gfm-export-to-markdown= を実行する。
+
+#+begin_src emacs-lisp
+(use-package ox-gfm
+  :after ox
+  :demand t)
+#+end_src
+
+Confluence Storage Formatへの出力には `ox-confluence-html` を使う。まずはローカルファイルへの
+出力だけを有効にし、REST API投稿用のホストやトークンは設定しない。
+
+使い方: Orgバッファで =C-c C-e f f= を実行するとConfluence Storage FormatのHTMLファイルを作成できる。
+
+#+begin_src emacs-lisp
+(use-package ox-confluence-html
+  :straight (ox-confluence-html
+             :type git
+             :host github
+             :repo "Gchouchou/ox-confluence-html")
+  :after ox
+  :demand t)
+#+end_src
+
+** Orgの表示
+:PROPERTIES:
+:CUSTOM_ID: org-appearance
+:END:
+
+org-modernで見出し、箇条書き、表などを視覚的に整える。Org-agendaバッファにも適用する。
+
+使い方: Orgまたはアジェンダを開くだけで表示が自動的に整形される。
+
+#+begin_src emacs-lisp
+(use-package org-modern
+  :hook ((org-mode . org-modern-mode)
+         (org-agenda-finalize . org-modern-agenda)))
+#+end_src
+
+** Org-roam
+:PROPERTIES:
+:CUSTOM_ID: org-roam
+:END:
+
+=~/00.orgs/roam= にノートを置き、no-littering配下にデータベースを保存する。データベースは
+自動同期し、ノートの検索、挿入、作成を専用キーから実行できる。
+
+使い方: =C-c n f= でノート検索、=C-c n i= でリンク挿入、=C-c n c= で新規ノート作成を行う。
+
+#+begin_src emacs-lisp
+(use-package org-roam
+  :custom
+  (org-roam-directory (file-truename (expand-file-name "roam" org-directory)))
+  (org-roam-db-location (expand-file-name "org-roam.db" no-littering-var-directory))
+  :bind (("C-c n f" . org-roam-node-find)
+         ("C-c n i" . org-roam-node-insert)
+         ("C-c n c" . org-roam-capture))
+  :config (org-roam-db-autosync-mode 1))
+#+end_src
+
+** ノートの全文検索
+:PROPERTIES:
+:CUSTOM_ID: org-roam-full-text-search
+:END:
+
+Consultとripgrepを使い、Org-roamディレクトリ全体を高速に全文検索する。
+
+使い方: =C-c SPC o s= を実行し、検索語を入力してノート全体を検索する。
+
+#+begin_src emacs-lisp
+(defun my/org-roam-rg ()
+  "Search all Org-roam notes using ripgrep and Consult."
+  (interactive)
+  (consult-ripgrep org-roam-directory))
+#+end_src
+
+* フィード
+:PROPERTIES:
+:CUSTOM_ID: feeds-top
+:END:
+
+RSS/AtomフィードをElfeedで管理する。
+
+** フィード
+:PROPERTIES:
+:CUSTOM_ID: feeds
+:END:
+
+Elfeedのデータベースをno-littering配下へ保存し、購読元はOrgファイル
+=~/00.orgs/feeds.org= で管理する。
+
+=feeds.org= は、 =:elfeed:= タグを付けた見出しの下に、フィード1件を1見出し(URLのOrgリンク)で書く。
+中間の見出しに付けたタグは、配下のフィードへ継承される。
+
+#+begin_example
+* Subscriptions                :elfeed:
+** Emacs                       :emacs:
+*** [[https://example.com/feed.xml][Example]]
+*** [[https://example.com/releases.atom][Example releases]] :releases:
+#+end_example
+
+使い方: =C-c SPC r r= または =M-x elfeed= でフィードを開き、 =G= で全フィードを取得する。
+購読先は =feeds.org= を編集し、再度 =M-x elfeed= を実行すると読み直される。
+
+#+begin_src emacs-lisp
+(use-package elfeed
+  :commands elfeed
+  :custom
+  (elfeed-db-directory (expand-file-name "elfeed" no-littering-var-directory))
+  (elfeed-show-entry-switch #'display-buffer))
+(use-package elfeed-org
+  :after elfeed
+  :demand t
+  :custom (rmh-elfeed-org-files (list (expand-file-name "feeds.org" (or (bound-and-true-p org-directory) "~/00.orgs"))))
+  :config (elfeed-org))
+#+end_src
+
+* ダッシュボードとOS連携
+:PROPERTIES:
+:CUSTOM_ID: dashboard-and-platform-integration
+:END:
+
+起動画面とOS固有のブラウザー・修飾キー設定をまとめ、最後に起動時間を通知する。
+
+** ダッシュボード
+:PROPERTIES:
+:CUSTOM_ID: dashboard
+:END:
+
+起動後に最近使ったファイル、プロジェクト、アジェンダ、Elfeedの未読を中央寄せで表示する。
+
+Elfeedの項目は、DBに記録済みの内容だけを読む。フィードの取得は行わず、起動も遅らせない
+(Elfeed本体は読み込まず =elfeed-db= のみをrequireし、DBが空なら何も出さない)。
+見出しに未読の総数と内訳(記事 / =releases= タグ)を出し、本文には =releases= を除いた
+未読記事を新しい順に並べる。取得は =M-x elfeed= の =G= で手動実行する。
+
+使い方: Dashboardの最近のファイル・プロジェクト・アジェンダ・フィードの項目を選ぶと
+各項目を開ける。フィードは =f= で項目へ移動し、 =RET= で記事を開く。表示の更新は =g= で行う。
+=emacs --daemon= に =emacsclient -c= で接続したフレームでも、ファイル指定がなければDashboardを開く。
+
+#+begin_src emacs-lisp
+(defun my/dashboard-feeds-collect (limit)
+  "Return (UNREAD ARTICLES RELEASES ENTRIES) from the Elfeed DB.
+ENTRIES holds up to LIMIT newest unread entries without the `releases' tag."
+  (let ((unread 0) (releases 0) (entries nil) (n 0))
+    (elfeed-db-visit (entry _feed)
+      (when (elfeed-tagged-p 'unread entry)
+        (cl-incf unread)
+        (if (elfeed-tagged-p 'releases entry)
+            (cl-incf releases)
+          (when (< n limit)
+            (push entry entries)
+            (cl-incf n)))))
+    (list unread (- unread releases) releases (nreverse entries))))
+
+(defun my/dashboard-feeds-open (id)
+  "Open the Elfeed entry whose database ID is ID."
+  (require 'elfeed)
+  (if-let* ((entry (elfeed-db-get-entry id)))
+      (elfeed-show-entry entry)
+    (user-error "Entry no longer exists")))
+
+(defun my/dashboard-insert-feeds (list-size)
+  "Insert unread Elfeed entries (excluding `releases') into the dashboard."
+  (when (and (require 'elfeed-db nil t)
+             (file-exists-p (expand-file-name "index" elfeed-db-directory)))
+    (pcase-let ((`(,unread ,articles ,releases ,entries)
+                 (my/dashboard-feeds-collect list-size)))
+      (dashboard-insert-section
+       (format "Feeds (未読 %d / 記事 %d / releases %d):" unread articles releases)
+       entries
+       list-size
+       'feeds
+       (dashboard-get-shortcut 'feeds)
+       `(lambda (&rest _) (my/dashboard-feeds-open ',(elfeed-entry-id el)))
+       (format "%s  %s  %s"
+               (format-time-string "%m/%d" (elfeed-entry-date el))
+               (if-let* ((feed (elfeed-entry-feed el)))
+                   (truncate-string-to-width (or (elfeed-feed-title feed) "") 20 nil nil "…")
+                 "")
+               (truncate-string-to-width (or (elfeed-entry-title el) "") 60 nil nil "…"))))))
+
+(use-package dashboard
+  :demand t
+  :custom
+  (dashboard-startup-banner 'logo)
+  (dashboard-center-content t)
+  (dashboard-items '((recents . 8) (projects . 5) (agenda . 5) (feeds . 5)))
+  :config
+  (add-to-list 'dashboard-item-generators '(feeds . my/dashboard-insert-feeds))
+  (add-to-list 'dashboard-item-shortcuts '(feeds . "f"))
+  (dashboard-setup-startup-hook)
+  ;; emacs --daemon では引数があるため上の hook が登録されない。
+  ;; emacsclient -c で開いたフレームにも dashboard を表示する。
+  (setq initial-buffer-choice #'dashboard-open))
+#+end_src
+
+** OS連携
+:PROPERTIES:
+:CUSTOM_ID: platform-integration
+:END:
+
+WSLでは利用可能ならwslviewを介してWindows側のブラウザーを開く。Windowsでは左Windows
+キーをSuperとしてEmacsへ渡す。
+
+使い方: WSLでは通常のURL操作が =wslview= 経由になる。Windowsでは左WindowsキーをSuperとして利用できる。
+
+#+begin_src emacs-lisp
+(when my/is-wsl
+  (setq browse-url-generic-program "wslview"
+        browse-url-browser-function
+        (if (executable-find "wslview") #'browse-url-generic #'browse-url-default-browser)))
+
+(when my/is-windows
+  (setq w32-pass-lwindow-to-system nil
+        w32-lwindow-modifier 'super))
+#+end_src
+
+** WSL・macOSのクリップボード共有
+:PROPERTIES:
+:CUSTOM_ID: clipboard-integration
+:END:
+
+=interprogram-cut-function= / =interprogram-paste-function= をOS別の外部コマンドに
+接続し、=M-w= や kill-ring 経由のヤンクをシステムのクリップボードと双方向に同期する。
+
+- WSL: Windows の =clip.exe= / =powershell.exe= (=Get-Clipboard=) で直接読み書きする。
+  WSLg の Wayland⇔Windows 中継は途中で止まることがあるため、pgtk 標準の連携や
+  =wl-copy= は使わない。
+- macOS: =pbcopy= / =pbpaste= で標準クリップボードと同期する。
+
+コマンドが利用できない環境では Emacs 標準の =gui-select-text= / =gui-selection-value= に
+フォールバックする。
+
+使い方: 対応コマンドが存在する環境では、通常の =M-w= とヤンクだけでOSのクリップボードと同期する。
+
+#+begin_src emacs-lisp
+(my/clipboard-setup)
+#+end_src
+
+** 起動時間
+:PROPERTIES:
+:CUSTOM_ID: startup-time
+:END:
+
+初期化完了時に所要時間とGC回数をエコーエリアへ表示する。
+
+使い方: 起動完了時に表示されるメッセージで、起動時間とGC回数を確認する。
+
+#+begin_src emacs-lisp
+(add-hook 'emacs-startup-hook
+          (lambda ()
+            (message "Emacs ready in %.2fs with %d GCs"
+                     (float-time (time-subtract after-init-time before-init-time))
+                     gcs-done)))
+#+end_src
+
+* 追加設定の読み込み
+:PROPERTIES:
+:CUSTOM_ID: site-config
+:END:
+
+ここまでの設定の後に、機械ごとの追加設定 =site/site.el= を読み込む。=site/= はこのリポジトリでは
+管理せず（=.gitignore= で除外）、別のリポジトリをそこへ clone して使う。無ければ何もしない。
+追加設定はここまでの設定の後で評価されるので、足すことも上書きすることもできる。
+読み込み中にエラーが起きても、ここまでの設定は有効なまま警告を出す。
+
+使い方: 別のリポジトリを =~/.emacs.d/site/= に clone し、その中に =site.el= を置く。
+
+#+begin_src emacs-lisp
+(let ((site-init (expand-file-name "site/site.el" user-emacs-directory)))
+  (when (file-exists-p site-init)
+    (condition-case err
+        (load site-init nil 'nomessage)
+      (error
+       (display-warning 'site
+                        (format "%s の読み込みに失敗しました: %s"
+                                site-init (error-message-string err))
+                        :error)))))
+
+;;; init.el ends here
+#+end_src
